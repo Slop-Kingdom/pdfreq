@@ -61,6 +61,8 @@ class LayoutConfig:
     backtrack_tolerance: float = 0.5
     fragment_gap_ratio: float = 1.5
     space_gap_ratio: float = 0.22
+    space_rise_ratio: float = 0.1
+    space_floor_ratio: float = 0.06
     line_merge_gap_ratio: float = 3.0
     row_tolerance: float = 0.5
     column_gap_min_ratio: float = 0.6

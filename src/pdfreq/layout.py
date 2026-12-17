@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import Any
 
 import numpy as np
 
@@ -170,6 +171,154 @@ def _stream_lines(
     return out
 
 
+_RTL_RANGES = (
+    (0x0590, 0x08FF),
+    (0xFB1D, 0xFDFF),
+    (0xFE70, 0xFEFF),
+    (0x10800, 0x10FFF),
+    (0x1E800, 0x1EFFF),
+)
+_ALEFS = np.asarray([0x0622, 0x0623, 0x0625, 0x0627, 0x0671], dtype=np.uint32)
+_LAM = 0x0644
+
+
+def _fragment_median(gap: np.ndarray, inside: np.ndarray, fstart: np.ndarray, n: int) -> np.ndarray:
+    out = np.full(gap.size, np.nan, dtype=np.float32)
+    frag = np.searchsorted(fstart, np.arange(1, n), side="right") - 1
+    order = np.argsort(frag, kind="stable")
+    fs = frag[order]
+    bounds = np.r_[0, np.flatnonzero(np.diff(fs)) + 1, fs.size]
+    for a, b in zip(bounds[:-1].tolist(), bounds[1:].tolist()):
+        idx = order[a:b]
+        vals = gap[idx][inside[idx]]
+        if vals.size >= 3:
+            out[idx] = float(np.median(vals))
+    return out
+
+
+def _directions(codes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    rtl = np.zeros(codes.size, dtype=bool)
+    for a, b in _RTL_RANGES:
+        rtl |= (codes >= a) & (codes <= b)
+    uniq = np.unique(codes[~rtl])
+    letters = np.asarray(
+        [c for c in uniq.tolist() if c < 0x110000 and chr(c).isalpha()], dtype=codes.dtype
+    )
+    ltr = np.isin(codes, letters) & ~rtl
+    return rtl, ltr
+
+
+_SPACING_ACCENTS = {
+    0x00B4: 0x0301,
+    0x0060: 0x0300,
+    0x02DC: 0x0303,
+    0x007E: 0x0303,
+    0x00A8: 0x0308,
+    0x02C6: 0x0302,
+    0x005E: 0x0302,
+    0x02C7: 0x030C,
+    0x00B8: 0x0327,
+    0x02D8: 0x0306,
+    0x02D9: 0x0307,
+    0x02DA: 0x030A,
+    0x00AF: 0x0304,
+    0x02DD: 0x030B,
+    0x02DB: 0x0328,
+}
+
+
+def _attach_accents(pc: PageChars) -> tuple[PageChars, np.ndarray | None]:
+    codes = pc.codes
+    keys = np.fromiter(_SPACING_ACCENTS, dtype=np.int64)
+    cand = np.flatnonzero(np.isin(codes, keys))
+    if cand.size == 0:
+        return pc, None
+    n = codes.size
+    uniq = np.unique(codes)
+    alpha = np.asarray(
+        [c for c in uniq.tolist() if c < 0x110000 and chr(c).isalpha()], dtype=codes.dtype
+    )
+    letters = np.isin(codes, alpha)
+    size = np.maximum(np.maximum(pc.size, pc.y1 - pc.y0), 1.0)
+    target: dict[int, int] = {}
+    for k in cand.tolist():
+        width = float(pc.x1[k] - pc.x0[k])
+        if width <= 0:
+            continue
+        overlap = np.minimum(pc.x1, pc.x1[k]) - np.maximum(pc.x0, pc.x0[k])
+        ok = letters & (np.abs(pc.base - pc.base[k]) <= 0.6 * size) & (overlap > 0.5 * width)
+        ok[k] = False
+        if not np.any(ok):
+            continue
+        score = np.where(ok, overlap - 0.001 * np.abs(np.arange(n) - k), -np.inf)
+        target[k] = int(np.argmax(score))
+    if not target:
+        return pc, None
+    moved = set(target)
+    drop: set[int] = set()
+    for k, j in target.items():
+        if abs(k - j) > 4:
+            continue
+        for i in range(min(k, j) + 1, max(k, j)):
+            if bool(pc.generated[i]) and int(codes[i]) in (0x0A, 0x0D, 0x20):
+                drop.add(i)
+    order: list[int] = []
+    after: dict[int, list[int]] = {}
+    for k, j in target.items():
+        after.setdefault(j, []).append(k)
+    for i in range(n):
+        if i in moved or i in drop:
+            continue
+        order.append(i)
+        order.extend(after.get(i, []))
+    perm = np.asarray(order, dtype=np.int64)
+    new_codes = codes[perm].copy()
+    for pos in np.flatnonzero(np.isin(perm, np.fromiter(moved, dtype=np.int64))).tolist():
+        new_codes[pos] = _SPACING_ACCENTS[int(new_codes[pos])]
+    fields: dict[str, Any] = {}
+    for name in (
+        "x0",
+        "y0",
+        "x1",
+        "y1",
+        "base",
+        "size",
+        "font",
+        "generated",
+        "hyphen",
+        "rotated",
+        "run",
+        "invisible",
+    ):
+        arr = getattr(pc, name)
+        if isinstance(arr, np.ndarray) and arr.shape[:1] == (n,):
+            fields[name] = arr[perm]
+    out = replace(pc, codes=new_codes, **fields)
+    for pos in np.flatnonzero(np.isin(perm, np.fromiter(moved, dtype=np.int64))).tolist():
+        base = target[int(perm[pos])]
+        for name in ("x0", "y0", "x1", "y1", "base"):
+            getattr(out, name)[pos] = getattr(pc, name)[base]
+    return out, perm
+
+
+def _fix_lam_alef(pc: PageChars) -> PageChars:
+    c = pc.codes
+    if c.size < 2:
+        return pc
+    hit = (
+        np.isin(c[:-1], _ALEFS)
+        & (c[1:] == _LAM)
+        & (np.abs(pc.x0[1:] - pc.x0[:-1]) < 0.01)
+        & (np.abs(pc.x1[1:] - pc.x1[:-1]) < 0.01)
+    )
+    if not np.any(hit):
+        return pc
+    codes = c.copy()
+    k = np.flatnonzero(hit)
+    codes[k], codes[k + 1] = c[k + 1], c[k]
+    return replace(pc, codes=codes)
+
+
 def _attach_scripts(
     rows: list[np.ndarray], fbase: np.ndarray, fx0: np.ndarray, fx1: np.ndarray, fsize: np.ndarray
 ) -> list[np.ndarray]:
@@ -305,6 +454,7 @@ def _blocks(
     fword: np.ndarray,
     cfg: LayoutConfig,
     depth: int,
+    rtl: bool = False,
 ) -> list[list[np.ndarray]]:
     rows = [r for r in rows if len(r)]
     if not rows:
@@ -319,16 +469,16 @@ def _blocks(
     pos = 0
     for start, end in runs:
         if start > pos:
-            out.extend(_blocks(rows[pos:start], fx0, fx1, fsize, fword, cfg, depth + 1))
+            out.extend(_blocks(rows[pos:start], fx0, fx1, fsize, fword, cfg, depth + 1, rtl))
         seg = rows[start:end]
         centers = [(fx0[r] + fx1[r]) / 2 for r in seg]
         left = [r[c < m] for r, c in zip(seg, centers)]
         right = [r[c >= m] for r, c in zip(seg, centers)]
-        out.extend(_blocks(left, fx0, fx1, fsize, fword, cfg, depth + 1))
-        out.extend(_blocks(right, fx0, fx1, fsize, fword, cfg, depth + 1))
+        for side in (right, left) if rtl else (left, right):
+            out.extend(_blocks(side, fx0, fx1, fsize, fword, cfg, depth + 1, rtl))
         pos = end
     if pos < len(rows):
-        out.extend(_blocks(rows[pos:], fx0, fx1, fsize, fword, cfg, depth + 1))
+        out.extend(_blocks(rows[pos:], fx0, fx1, fsize, fword, cfg, depth + 1, rtl))
     return out
 
 
@@ -463,10 +613,12 @@ def layout_page(
 ) -> PageLayout:
     if pc.n == 0:
         return empty_layout()
+    pc, moved_from = _attach_accents(_fix_lam_alef(pc))
     ink, space = _classify(pc)
     ii = np.flatnonzero(ink)
     if ii.size == 0:
         return empty_layout()
+    strong_r, strong_l = _directions(pc.codes[ii])
     X0 = pc.x0[ii]
     X1 = pc.x1[ii]
     Y0 = pc.y0[ii]
@@ -489,6 +641,9 @@ def layout_page(
             & (np.abs(X1[1:] - X1[:-1]) < 0.01)
             & (np.abs(B[1:] - B[:-1]) < 0.01)
         )
+        leftward = X1[1:] <= X0[:-1] + cfg.backtrack_tolerance * gmax
+        rtl_pair = (strong_r[1:] | strong_r[:-1]) & ~strong_l[1:] & ~strong_l[:-1] & leftward
+        gap = np.where(rtl_pair, X0[:-1] - X1[1:], gap)
         brk = (
             (np.abs(B[1:] - B[:-1]) > cfg.baseline_tolerance * gmax)
             | (gap < -cfg.backtrack_tolerance * gmax)
@@ -516,11 +671,33 @@ def layout_page(
     fsize = G[mid]
     char_gap = np.zeros(ii.size, dtype=np.float32)
     if ii.size > 1:
-        char_gap[1:] = np.maximum(X0[1:] - X1[:-1], 0.0)
+        char_gap[1:] = np.maximum(gap, 0.0)
     char_gap[fstart] = 0.0
+    frtl = np.add.reduceat(strong_r.astype(np.int64), fstart)
+    fltr = np.add.reduceat(strong_l.astype(np.int64), fstart)
+    page_rtl = int(frtl.sum()) > int(fltr.sum())
+
+    def directed(line: np.ndarray) -> np.ndarray:
+        return line[::-1] if int(frtl[line].sum()) > int(fltr[line].sum()) else line
+
+    def row_lines(r: np.ndarray, *args: Any) -> list[np.ndarray]:
+        pieces = [directed(x) for x in _split_row_lines(r, fx0, fx1, fsize, *args)]
+        return pieces[::-1] if int(frtl[r].sum()) > int(fltr[r].sum()) else pieces
+
     fword = np.maximum.reduceat(char_gap, fstart)
     inner_space = np.zeros(ii.size, dtype=bool)
     if ii.size > 1:
+        em = np.where(pc.size[ii] > 0, pc.size[ii], G).astype(np.float32)
+        pair_em = np.maximum(em[1:], em[:-1])
+        inside = ~brk & ~same_box
+        typical = _fragment_median(gap, inside, fstart, ii.size)
+        adaptive = (gap > typical + cfg.space_rise_ratio * pair_em) & (
+            gap > cfg.space_floor_ratio * pair_em
+        )
+        loose = np.isfinite(typical) & (typical > cfg.space_floor_ratio * pair_em)
+        space_gap = np.where(loose, adaptive, space_gap | adaptive) & inside
+        if R is not None and np.any(R):
+            space_gap = space_gap & ~(R[1:] & R[:-1])
         inner_space[1:] = ws_before[1:] | space_gap
     hidden = pc.invisible[ii] if pc.invisible is not None else None
     ocr_layer = hidden is not None and hidden.size > 0 and float(np.mean(hidden)) > 0.5
@@ -532,10 +709,10 @@ def layout_page(
         top, bottom = _band_rows(rows, fbase, fy0, fy1, fsize, height, cfg)
         block_id = 0
         for r in rows[:top]:
-            for line in _split_row_lines(r, fx0, fx1, fsize, cfg.fragment_gap_ratio):
+            for line in row_lines(r, cfg.fragment_gap_ratio):
                 ordered.append((line, block_id, 0, BAND_TOP, True))
                 block_id += 1
-        blocks = _blocks(rows[top:bottom], fx0, fx1, fsize, fword, cfg, 0)
+        blocks = _blocks(rows[top:bottom], fx0, fx1, fsize, fword, cfg, 0, page_rtl)
         column_left: list[float] = []
         for blk in blocks:
             bx0 = min(float(np.min(fx0[r])) for r in blk)
@@ -548,14 +725,12 @@ def layout_page(
             justified = len(blk) >= 4 and float(np.mean(extent[1] - row_right <= 1.0)) >= 0.5
             for r in blk:
                 for li, line in enumerate(
-                    _split_row_lines(
-                        r, fx0, fx1, fsize, cfg.line_merge_gap_ratio, extent, justified
-                    )
+                    row_lines(r, cfg.line_merge_gap_ratio, extent, justified)
                 ):
                     ordered.append((line, block_id, col, BAND_NONE, li > 0))
             block_id += 1
         for r in rows[bottom:]:
-            for line in _split_row_lines(r, fx0, fx1, fsize, cfg.fragment_gap_ratio):
+            for line in row_lines(r, cfg.fragment_gap_ratio):
                 ordered.append((line, block_id, 0, BAND_BOTTOM, True))
                 block_id += 1
     nl = len(ordered)
@@ -612,7 +787,12 @@ def layout_page(
     block_lines: dict[int, list[int]] = {}
     for li in range(nl):
         block_lines.setdefault(int(lblock[li]), []).append(li)
-    block_geom = {b: _block_geometry(ls, lx0, lx1, lbase, lgsize) for b, ls in block_lines.items()}
+    line_r = np.add.reduceat(strong_r[seq].astype(np.int64), starts_idx)
+    line_l = np.add.reduceat(strong_l[seq].astype(np.int64), starts_idx)
+    lrtl = line_r > line_l
+    gx0 = np.where(lrtl, -lx1, lx0).astype(np.float32)
+    gx1 = np.where(lrtl, -lx0, lx1).astype(np.float32)
+    block_geom = {b: _block_geometry(ls, gx0, gx1, lbase, lgsize) for b, ls in block_lines.items()}
     word_starts = np.flatnonzero(sep == 1)
     k = np.searchsorted(word_starts, starts_idx, side="right")
     first_end = np.where(
@@ -623,10 +803,10 @@ def layout_page(
         bounds[1:],
     )
     first_end = np.minimum(first_end, bounds[1:]) - 1
-    first_w = (X1[seq[first_end]] - lx0).astype(np.float32)
+    first_w = np.where(lrtl, lx1 - X0[seq[first_end]], X1[seq[first_end]] - lx0).astype(np.float32)
     paras = _Paragraphs(
-        lx0,
-        lx1,
+        gx0,
+        gx1,
         lbase,
         lsize,
         lgsize,
@@ -667,7 +847,7 @@ def layout_page(
     char_pos = np.cumsum(lengths) - 1
     out[char_pos] = codes
     srcmap = np.full(total, -1, dtype=np.int32)
-    srcmap[char_pos] = chars.astype(np.int32)
+    srcmap[char_pos] = (moved_from[chars] if moved_from is not None else chars).astype(np.int32)
     bad = (out > 0x10FFFF) | ((out >= 0xD800) & (out < 0xE000))
     if np.any(bad):
         out[bad] = 0xFFFD
