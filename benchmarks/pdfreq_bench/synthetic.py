@@ -239,8 +239,16 @@ class _Generator:
         return self.rng.choices(self.words, weights=self.weights, k=n)
 
     def _title(self, n: int) -> str:
-        words = [w for w in self._pick(n + 4) if len(w) > 2][:n] or ["Overview"]
-        return " ".join(w[:1].upper() + w[1:] for w in words)
+        used = self.__dict__.setdefault("_titles", set())
+        for attempt in range(50):
+            words = [w for w in self._pick(n + 4 + attempt // 10) if len(w) > 2][
+                : n + attempt // 10
+            ]
+            title = " ".join(w[:1].upper() + w[1:] for w in words) or "Overview"
+            if title.casefold() not in used:
+                break
+        used.add(title.casefold())
+        return title
 
     def _drawn(self, text: str) -> tuple[str, bool]:
         if not self.o.ligatures:

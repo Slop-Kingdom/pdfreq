@@ -70,6 +70,7 @@ class LayoutConfig:
     column_min_rows: int = 3
     column_max_depth: int = 3
     band_fraction: float = 0.075
+    furniture_fraction: float = 0.12
     band_gap_ratio: float = 1.4
     paragraph_gap_ratio: float = 1.45
     paragraph_gap_max_ratio: float = 2.2
@@ -77,13 +78,15 @@ class LayoutConfig:
     indent_min_ratio: float = 0.8
     indent_max_ratio: float = 6.0
     short_line_fraction: float = 0.12
-    header_footer_share: float = 0.4
+    header_footer_share: float = 0.25
     header_footer_min_pages: int = 2
     heading_size_ratio: float = 1.15
     heading_max_lines: int = 6
     heading_max_words: int = 20
     bold_heading_max_words: int = 12
     bold_standalone_headings: bool = True
+    caps_headings: bool = True
+    bold_common_share: float = 0.5
     footnote_size_ratio: float = 0.92
     footnote_region: float = 0.35
     caption_max_lines: int = 4
@@ -192,10 +195,13 @@ CAPTION_WORDS: tuple[str, ...] = (
     "mapa",
 )
 PAGE_NUMBER_RE = re.compile(
-    r"^[\s\-–—\[\(|]*(?:[^\W\d_]{1,12}\.?\s*)?(?:#|[ivxlcdm]{1,7})"
+    r"^[\s\-–—\[\(|]*(?:[^\W\d_]{1,12}(?:\.\s*|\s+)|[^\W\d_]{1,3}[-–]?(?=#))?"
+    r"(?:#(?:\s?[-–]\s?#)?|(?=[ivxl])(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3}))"
     r"(?:\s*(?:[^\W\d_]{1,5}|/|\|)\s*#)?[\s\-–—\]\)|]*$"
 )
-_GENERIC_CAPTION_RE = re.compile(r"^\s*[^\W\d_]{1,15}\.?\s*\d+(?:[.\-–]\d+)*\s*[:.–—|]")
+_CAPTION_SEPARATOR_RE = re.compile(r"^\s*(?:[:.–—|]|$)")
+_LETTER_RUN_RE = re.compile(r"[^\W\d_]{3,}")
+_GENERIC_CAPTION_RE = re.compile(r"^\s*[^\W\d_]{2,15}\.?\s*\d+(?:[.\-–]\d+)*\s*[:.–—|](?=\s|$)")
 
 
 @lru_cache(maxsize=8)
@@ -275,20 +281,75 @@ def assign_roles(
     body = body_font_size(lines.size, lines.nchars)
 
     keys = [furniture_key(t) for t in lines.text]
-    pages_for: dict[tuple[int, str], set[int]] = {}
+    heights = np.asarray(page_heights, dtype=np.float64)
+    line_h = (
+        heights[np.minimum(lines.page.astype(np.int64), max(heights.size - 1, 0))]
+        if heights.size
+        else np.zeros(n)
+    )
+    reach = line_h * cfg.furniture_fraction
+    side = np.where(
+        lines.band > 0,
+        lines.band,
+        np.where(
+            (line_h > 0) & (lines.y1 >= line_h - reach),
+            1,
+            np.where((line_h > 0) & (lines.y0 <= reach), 2, 0),
+        ),
+    ).astype(np.int64)
+    ymid = (lines.y0 + lines.y1).astype(np.float64) / 2
+    exact = [_WS_RE.sub(" ", t.casefold()).strip() for t in lines.text]
+    seen: dict[tuple[int, str], list[tuple[int, float]]] = {}
     for i in range(n):
-        if lines.band[i] and keys[i]:
-            pages_for.setdefault((int(lines.band[i]), keys[i]), set()).add(int(lines.page[i]))
+        if side[i] and keys[i]:
+            seen.setdefault((int(side[i]), keys[i]), []).append(
+                (int(lines.page[i]), float(ymid[i]))
+            )
+            seen.setdefault((-int(side[i]), exact[i]), []).append(
+                (int(lines.page[i]), float(ymid[i]))
+            )
     need = max(cfg.header_footer_min_pages, math.ceil(cfg.header_footer_share * n_pages))
     if n_pages < cfg.header_footer_min_pages:
         need = cfg.header_footer_min_pages
+
+    def repeats(i: int) -> bool:
+        if lines.band[i] > 0:
+            return len({p for p, _ in seen[(int(side[i]), keys[i])]}) >= need
+        hits = seen[(-int(side[i]), exact[i])]
+        tol = max(6.0, float(lines.size[i]))
+        return len({p for p, y in hits if abs(y - float(ymid[i])) <= tol}) >= need
+
     for i in range(n):
-        if not lines.band[i]:
+        if not side[i]:
             continue
         key = keys[i]
         if not key:
             continue
-        if PAGE_NUMBER_RE.match(key) or len(pages_for[(int(lines.band[i]), key)]) >= need:
+        number = bool(PAGE_NUMBER_RE.match(key))
+        bare = number and len(key) <= 12 and not any(ch.isalpha() for ch in key.replace("of", ""))
+        plain = len(lines.text[i]) <= 24 and lines.bold[i] < 0.5 and lines.size[i] <= body * 1.05
+        if repeats(i) or (number and (lines.band[i] > 0 or plain or bare)):
+            role[i] = Role.HEADER_FOOTER
+    slots = {
+        (int(lines.band[i]), round(float(lines.size[i]) * 2) / 2, lines.bold[i] >= 0.5)
+        for i in range(n)
+        if role[i] == Role.HEADER_FOOTER and lines.band[i] > 0
+    }
+    single = (
+        np.r_[lines.para[1:] != lines.para[:-1], True]
+        & np.r_[True, lines.para[1:] != lines.para[:-1]]
+    )
+    captions_re = caption_pattern(tuple(cfg.caption_words) or CAPTION_WORDS)
+    for i in range(n):
+        slot = (int(lines.band[i]), round(float(lines.size[i]) * 2) / 2, lines.bold[i] >= 0.5)
+        if (
+            lines.band[i] > 0
+            and role[i] != Role.HEADER_FOOTER
+            and keys[i]
+            and slot in slots
+            and single[i]
+            and not captions_re.match(lines.text[i])
+        ):
             role[i] = Role.HEADER_FOOTER
 
     outline_keys = {title_key(t) for t in outline_titles if t.strip()}
@@ -300,7 +361,6 @@ def assign_roles(
     hf = np.add.reduceat((role == Role.HEADER_FOOTER).astype(np.int64), starts) > 0
     size_mean = np.add.reduceat(lines.size.astype(np.float64), starts) / nlines
     bold_mean = np.add.reduceat(lines.bold.astype(np.float64), starts) / nlines
-    heights = np.asarray(page_heights, dtype=np.float64)
     first_page = lines.page[starts].astype(np.int64)
     page_h = (
         np.where(
@@ -319,48 +379,150 @@ def assign_roles(
         & (page_h > 0)
         & (first_y1 <= page_h * cfg.footnote_region)
     )
+    local = _page_body(lines, body)
+    page_body = (
+        np.maximum(local[np.minimum(first_page, max(local.size - 1, 0))], body)
+        if local.size
+        else np.full(starts.size, body)
+    )
     big = (
         (body > 0)
-        & (size_mean >= body * cfg.heading_size_ratio)
+        & (size_mean >= page_body * cfg.heading_size_ratio)
         & (nlines <= cfg.heading_max_lines)
     )
-    boldish = (bold_mean >= 0.5) & (nlines <= 2)
+    chars = lines.nchars.astype(np.float64)
+    bold_share = float(np.sum(lines.bold * chars) / max(float(np.sum(chars)), 1.0))
+    boldish = (bold_mean >= 0.5) & (nlines <= 2) & (bold_share < cfg.bold_common_share)
     if lines.rotated is not None and lines.rotated.size:
         upright = (np.add.reduceat(lines.rotated.astype(np.float64), starts) / nlines) < 0.5
         big &= upright
         boldish &= upright
         is_footnote &= upright
+    is_footnote = _footnote_blocks(lines, role, starts, ends, size_mean, is_footnote)
     for k in range(starts.size):
         if hf[k]:
             continue
         s, e = int(starts[k]), int(ends[k])
         first_text = lines.text[s]
-        named = bool(captions.match(first_text))
-        if named or _GENERIC_CAPTION_RE.match(first_text):
+        label = captions.match(first_text)
+        if label or _GENERIC_CAPTION_RE.match(first_text):
             page = int(first_page[k])
             idx = np.arange(s, e)
             near = _near_image(lines, idx, images[page] if page < len(images) else [], cfg)
-            if near or (named and nlines[k] <= cfg.caption_max_lines):
+            marked = label is not None and bool(
+                _CAPTION_SEPARATOR_RE.match(first_text[label.end() :])
+            )
+            smaller = size_mean[k] < page_body[k] * 0.95
+            short = nlines[k] <= cfg.caption_max_lines
+            if near or (
+                label
+                and ((short and smaller) or (marked and nlines[k] <= 4 * cfg.caption_max_lines))
+            ):
                 role[s:e] = Role.CAPTION
                 continue
         if is_footnote[k]:
             role[s:e] = Role.FOOTNOTE
             continue
-        if not (big[k] or boldish[k]):
-            continue
         text = " ".join(lines.text[s:e]).strip()
-        if not text:
+        if not text or not _wordy(text):
             continue
         words = len(text.split())
-        if big[k] and words <= cfg.heading_max_words:
+        matches = title_key(text) in outline_keys if outline_keys else False
+        terminal = ends_with_terminal(text)
+        if (
+            big[k]
+            and words <= cfg.heading_max_words
+            and (not terminal or nlines[k] == 1 or matches)
+        ):
             role[s:e] = Role.HEADING
             continue
         if boldish[k] and words <= cfg.bold_heading_max_words:
-            matches = title_key(text) in outline_keys if outline_keys else False
-            standalone = cfg.bold_standalone_headings and not ends_with_terminal(text)
+            short = nlines[k] == 1 and words <= cfg.bold_heading_max_words - 2
+            standalone = cfg.bold_standalone_headings and (not terminal or short)
             if matches or standalone:
                 role[s:e] = Role.HEADING
+                continue
+        if (
+            cfg.caps_headings
+            and nlines[k] <= 2
+            and words <= cfg.bold_heading_max_words
+            and not terminal
+            and size_mean[k] >= body * 0.95
+            and _shouting(text)
+        ):
+            role[s:e] = Role.HEADING
     return role, body
+
+
+def _page_body(lines: LineView, body: float, min_chars: int = 200) -> np.ndarray:
+    if lines.page.size == 0:
+        return np.zeros(0)
+    n_pages = int(np.max(lines.page)) + 1
+    out = np.full(n_pages, body, dtype=np.float64)
+    for p in np.unique(lines.page).tolist():
+        sel = lines.page == p
+        chars = lines.nchars[sel]
+        if int(np.sum(chars)) >= min_chars:
+            out[p] = body_font_size(lines.size[sel], chars)
+    return out
+
+
+def _wordy(text: str) -> bool:
+    letters = sum(ch.isalpha() for ch in text)
+    visible = sum(not ch.isspace() for ch in text)
+    return visible > 0 and letters >= 0.6 * visible and _LETTER_RUN_RE.search(text) is not None
+
+
+def _shouting(text: str) -> bool:
+    cased = [ch for ch in text if ch.isalpha() and ch.lower() != ch.upper()]
+    if len(cased) < 4:
+        return False
+    return sum(ch.isupper() for ch in cased) >= 0.85 * len(cased)
+
+
+def _footnote_blocks(
+    lines: LineView,
+    role: np.ndarray,
+    starts: np.ndarray,
+    ends: np.ndarray,
+    size_mean: np.ndarray,
+    candidate: np.ndarray,
+) -> np.ndarray:
+    out = candidate.copy()
+    if not np.any(candidate):
+        return out
+    px0 = np.minimum.reduceat(lines.x0.astype(np.float64), starts)
+    px1 = np.maximum.reduceat(lines.x1.astype(np.float64), starts)
+    py0 = np.minimum.reduceat(lines.y0.astype(np.float64), starts)
+    py1 = np.maximum.reduceat(lines.y1.astype(np.float64), starts)
+    page = lines.page[starts].astype(np.int64)
+    furniture = np.add.reduceat((role == Role.HEADER_FOOTER).astype(np.int64), starts) > 0
+    for k in np.flatnonzero(candidate).tolist():
+        same = np.flatnonzero((page == page[k]) & ~furniture)
+        overlap = (np.minimum(px1[same], px1[k]) - np.maximum(px0[same], px0[k])) > 0
+        same = same[overlap & (same != k)]
+        below = same[py1[same] < py0[k] + 0.5]
+        if np.any(size_mean[below] > size_mean[k] * 1.08):
+            out[k] = False
+            continue
+        above = same[(py0[same] > py1[k] - 0.5) & (py0[same] - py1[k] < 2.5 * size_mean[k])]
+        alike = above[np.abs(size_mean[above] - size_mean[k]) <= 0.06 * size_mean[k]]
+        if np.any(~candidate[alike]):
+            out[k] = False
+    changed = True
+    while changed:
+        changed = False
+        for k in np.flatnonzero(out).tolist():
+            same = np.flatnonzero((page == page[k]) & ~furniture & (np.arange(page.size) != k))
+            overlap = (np.minimum(px1[same], px1[k]) - np.maximum(px0[same], px0[k])) > 0
+            above = same[
+                overlap & (py0[same] > py1[k] - 0.5) & (py0[same] - py1[k] < 2.5 * size_mean[k])
+            ]
+            alike = above[np.abs(size_mean[above] - size_mean[k]) <= 0.06 * size_mean[k]]
+            if np.any(candidate[alike] & ~out[alike]):
+                out[k] = False
+                changed = True
+    return out
 
 
 def _near_image(
@@ -378,12 +540,12 @@ def _near_image(
     for bx0, by0, bx1, by1 in boxes:
         if min(lx1, bx1) - max(lx0, bx0) <= 0:
             continue
-        if ly1 < by0:
+        if ly1 < by0 + 1.0:
             dist = by0 - ly1
-        elif ly0 > by1:
+        elif ly0 > by1 - 1.0:
             dist = ly0 - by1
         else:
-            dist = 0.0
+            continue
         if dist <= cfg.caption_image_distance:
             return True
     return False

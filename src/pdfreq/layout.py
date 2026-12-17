@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import unicodedata
 from dataclasses import dataclass
 
@@ -567,6 +568,7 @@ def layout_page(
         lblock,
         first_w,
         _line_tails(codes, bounds),
+        _line_heads(codes, sep, bounds),
         block_geom,
         cfg,
     )
@@ -647,6 +649,27 @@ def _mode_per_line(line: np.ndarray, value: np.ndarray, nl: int) -> np.ndarray:
     return out
 
 
+_BULLET_RE = re.compile(r"^(?:[•◦▪▫‣⁃●○■□►▶∙·]|[–—*]\s?(?=[^\W\d_])|-\s)")
+_ENUMERATOR_RE = re.compile(
+    r"^(?:\(?(?:\d{1,3}|[^\W\d_]|[ivxlcdm]{1,5}|[IVXLCDM]{1,5})[.)]|\((?:\d{1,3}|[^\W\d_]|[ivxlcdm]{1,5})\))\s"
+)
+
+
+def _line_heads(codes: np.ndarray, sep: np.ndarray, bounds: np.ndarray) -> list[str]:
+    out = []
+    for li in range(len(bounds) - 1):
+        b = int(bounds[li])
+        e = min(int(bounds[li + 1]), b + 8)
+        out.append(
+            "".join(
+                (" " if k > b and sep[k] else "")
+                + (chr(int(codes[k])) if codes[k] <= 0x10FFFF else "")
+                for k in range(b, e)
+            )
+        )
+    return out
+
+
 def _line_tails(codes: np.ndarray, bounds: np.ndarray) -> list[str]:
     out = []
     for li in range(len(bounds) - 1):
@@ -685,6 +708,7 @@ class _Paragraphs:
     lblock: np.ndarray
     first_w: np.ndarray
     tails: list[str]
+    heads: list[str]
     geom: dict[int, tuple[float, float, float]]
     cfg: LayoutConfig
 
@@ -732,6 +756,18 @@ class _Paragraphs:
                 not same_next or abs(float(self.lx0[nxt]) - float(self.lx0[li])) < 1.0
             )
             if not hanging:
+                return True
+        indent = cfg.indent_min_ratio * size_b
+        if ind_a > indent and ind_b <= 0.5 * indent and not prev_started:
+            return True
+        head = self.heads[li]
+        if _BULLET_RE.match(head):
+            return True
+        if _ENUMERATOR_RE.match(head):
+            tail = self.tails[prev].rstrip()
+            closed = ends_with_terminal(tail) or tail.endswith((";", ":"))
+            short = right - float(self.lx1[prev]) > 2.0 * size_b
+            if closed or short or (prev_started and _ENUMERATOR_RE.match(self.heads[prev])):
                 return True
         return self._ended_early(prev, li, right)
 

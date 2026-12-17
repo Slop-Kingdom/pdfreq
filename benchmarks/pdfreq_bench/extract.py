@@ -113,13 +113,15 @@ def run_pdfium(pdf: bytes) -> Output:
 
 def run_pdfminer(pdf: bytes) -> Output | None:
     try:
-        from pdfminer.high_level import extract_text
-        from pdfminer.pdfpage import PDFPage
+        from pdfminer.high_level import extract_pages
+        from pdfminer.layout import LTTextContainer
     except ImportError:
         return None
     t0 = time.perf_counter()
-    n = sum(1 for _ in PDFPage.get_pages(io.BytesIO(pdf)))
-    texts = [extract_text(io.BytesIO(pdf), page_numbers=[i]) for i in range(n)]
+    texts = [
+        "".join(el.get_text() for el in page if isinstance(el, LTTextContainer))
+        for page in extract_pages(io.BytesIO(pdf))
+    ]
     seconds = time.perf_counter() - t0
     return Output("pdfminer.six", [tokens_of(_unicode(t)) for t in texts], texts, seconds)
 
