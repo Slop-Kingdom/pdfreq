@@ -11,6 +11,8 @@ pdfreq **counts and represents**. It does **no statistical analysis**: no TF-IDF
 - PDF engine: [pypdfium2](https://github.com/pypdfium2-team/pypdfium2) (PDFium, Apache-2.0/BSD-3). Core dependencies are `pypdfium2` and `numpy`, nothing else.
 - Layout-aware: lines, paragraphs and multi-column reading order are rebuilt from glyph geometry; every token keeps its box, font size, weight, style and font.
 - Structure-aware: pages, sections (from the outline, from headings or from your own list), paragraphs, lines and sentences; roles for body text, headings, footnotes, captions and running headers/footers.
+- Multilingual: language detection for 58 languages, stopword lists for all of them, Unicode-aware tokens for every alphabetic script, Chinese and Japanese characters, right-to-left Arabic, Hebrew and Persian read in logical order.
+- Measured: [benchmarks](#benchmarks) against human-labelled pages, real-document unit tests and synthetic PDFs with exact ground truth.
 - Fast: struct-of-arrays numpy layouts, sparse CSR counts, a process pool for many files and an on-disk extraction cache.
 
 ## Install
@@ -52,7 +54,7 @@ import pdfreq
 corpus = pdfreq.load(["thesis.pdf", "papers/", "scans/*.pdf"], sections="auto", workers=4)
 
 corpus.counts().most_common(20)
-X = corpus.counts(by="section", level="lemma", role="body", stopwords="hr").to_scipy()
+X = corpus.counts(by="section", level="lemma", role="body", stopwords="auto").to_scipy()
 T = corpus.counts(by="page").to_torch()
 corpus.tokens().norm_id
 corpus.ngrams(2, by="document").to_pandas()
@@ -109,7 +111,7 @@ Counts are computed once at the finest grain, the common refinement of all segme
 | filter | values |
 | --- | --- |
 | `role=` | `"body"`, a list of roles, `"all"`, or `None` for the default (everything except `header_footer`) |
-| `stopwords=` | a language code (`"en"`, `"de"`, `"hr"`), a list of codes, or any iterable of words |
+| `stopwords=` | `"auto"` (each document's detected language), a language code, a list of codes, or any iterable of words |
 | `min_count=` | drop terms whose corpus-wide count is lower |
 | `pages=` | page numbers, a `range`/`slice`, a spec string, or `{doc: pages}` |
 | `sections=` | section paths (`"3"` includes `"3.1"`, `"3.2"`, ...), titles, or a predicate over section rows |
@@ -132,16 +134,20 @@ Filtered results keep the full shape, so rows and columns still line up with unf
 
 ### Layout
 
-Each page goes through PDFium's text page at character level: Unicode, loose box, baseline, font size (with the text matrix applied), weight, flags and font name. Characters become fragments, fragments are clustered into rows by baseline, and column gutters are found as vertical white strips shared by several consecutive rows, so full-width titles and multi-column bodies are read in the right order. Lines and paragraphs come from line gaps, indentation, font changes and short final lines. Rotated text runs are kept together. Unmapped TeX ligature and quote glyphs are repaired.
+Each page goes through PDFium's text page at character level: Unicode, loose box, baseline, font size (with the text matrix applied), weight, flags, font name and render mode. Characters become fragments, fragments are clustered into rows by baseline, and column gutters are found as vertical white strips shared by several consecutive rows that are wider than the word spacing around them, so full-width titles, magazine layouts with many narrow columns and multi-column bodies are read in the right order without mistaking a river in justified text for a gutter.
+
+Word gaps are judged against each fragment's own letter spacing, so tightly set newspaper text and letter-spaced titles both come out right. Paragraphs start at blank space, indentation, outdents after hanging indents, bullets and list numbers, changes of font, and lines that end early with room for the next word; they continue across column breaks. Superscripts and subscripts stay on their line, rotated runs are kept together, separately drawn accents (as LaTeX writes them) join their letter, and unmapped TeX ligature and quote glyphs are repaired.
+
+Right-to-left lines (Arabic, Hebrew, Persian and other RTL scripts) are read in logical order, columns on right-to-left pages from right to left, and lam-alef ligatures come out in the right order. Invisible OCR text layers on scanned pages are read in the order the OCR engine wrote them, which is usually better than geometry for noisy OCR boxes.
 
 ### Roles
 
 All heuristics live in `pdfreq/heuristics.py` and every threshold is a `LayoutConfig` field (`pdfreq.load(path, layout={"header_footer_share": 0.3})`).
 
-- `header_footer`: lines in the top or bottom page band whose text, with digits replaced by a placeholder, repeats on a large share of pages; page numbers always count.
-- `heading`: font size noticeably above the body size (the character-weighted mode), or short bold lines that match an outline title or stand alone.
-- `footnote`: small text in the bottom region.
-- `caption`: short paragraphs starting with Figure/Fig./Table/Slika/Tablica/Abbildung/Tabelle plus a number, especially near image objects.
+- `header_footer`: lines near the top or bottom edge whose text repeats on a share of pages at the same height (digits ignored inside the page bands), page numbers in their many forms (`7`, `- 7 -`, `Page 7 of 9`, `vii`, `A-12`, a title followed by a number), and, on single pages, small-type lines in the edge bands and edge lines carrying a URL, DOI, e-mail address or copyright sign.
+- `heading`: font size noticeably above the page's body size (the character-weighted mode), short bold paragraphs that match an outline title or stand alone, and short all-capital paragraphs. Bold stops counting when most of a document is bold.
+- `footnote`: small text that forms the bottom block of its column, with nothing larger below it.
+- `caption`: paragraphs starting with a caption word in one of many languages (Figure, Abbildung, Rysunek, Σχήμα, Рисунок, איור, شكل, 图, 표 and more) plus a number, when followed by a separator, set smaller than the body, or placed next to an image.
 
 ### Sections
 
@@ -158,56 +164,75 @@ Every default is a `TokenizerConfig` field and can be passed straight to `load` 
 | field | default | effect |
 | --- | --- | --- |
 | `nfkc` | `True` | Unicode NFKC normalization, which also resolves ligatures such as `ﬁ` |
-| `join_hyphenated` | `True` | `compre-` + line break + `hensive` becomes `comprehensive`; before an uppercase letter the hyphen is kept (`Anglo-Saxon`) |
+| `join_hyphenated` | `True` | `compre-` + line break + `hensive` becomes `comprehensive`; the hyphen is kept before an uppercase letter (`Anglo-Saxon`) and when the document itself shows the hyphenated form or both halves as words (`well-known`) |
 | `casefold` | `True` | `norm` is `str.casefold()` of the surface form |
 | `split_hyphens` | `False` | split `well-known` into two tokens |
 | `keep_numbers` | `False` | keep pure numbers as tokens |
 | `min_length` | `1` | minimum token length |
 | `count_header_footer` | `False` | include running headers and footers in default counts (they always stay in the token stream) |
-| `lang` | `"en"` | language for sentence abbreviations and the lemmatizer |
+| `lang` | `"auto"` | language for sentence rules, `stopwords="auto"` and the lemmatizer; `"auto"` detects it per document |
 | `tokenizer` | `None` | a callable `text -> iterable of (start, end)` spans replacing the built-in rule |
 | `lemmatizer` | `None` | a callable `(token, lang) -> lemma`, or `"simplemma"` |
 | `sentence_splitter` | `None` | a callable `(paragraph_text, lang) -> sentence start offsets` |
 
-A token is a maximal run of Unicode letters with internal apostrophes (`'` and `’`) and hyphens. Sentences are split at terminal punctuation followed by whitespace and an uppercase letter, with abbreviation lists for English, German and Croatian; German and Croatian ordinals such as `3. Oktober` do not end sentences.
+A token is a maximal run of Unicode letters and combining marks with internal apostrophes (`'` and `’`) and hyphens, so every alphabetic script works the same way. Chinese characters are single tokens and kana runs are tokens, since those scripts do not separate words with spaces; plug in a segmenter through `tokenizer=` for real words.
+
+Sentences end at terminal punctuation (including `。`, `।`, `؟` and `።`) followed by an uppercase letter or by a letter of a script without case. A built-in list of common abbreviations across languages is extended per document with abbreviations learned from the text itself, single uppercase initials do not end sentences, and in languages that write ordinals with a period (`3. Oktober`, `5. května`) a number before a lowercase word does not either.
+
+### Languages
+
+`lang="auto"` (the default) detects each document's language from its script and from how strongly its most frequent words match the bundled stopword profiles, among 58 languages. The result is in `doc_info(doc)["language"]` with a confidence; `"und"` means pdfreq could not tell. Pass `lang="xx"` to override.
 
 ### Stopwords and lemmatization
 
-Stopword lists for English, German and Croatian from [stopwords-iso](https://github.com/stopwords-iso/stopwords-iso) (MIT) are bundled with attribution in `pdfreq/data/stopwords/NOTICE.txt`. Stopwords are only ever a query-time mask; `pdfreq.stopwords.get("hr")` returns the set.
+Stopword lists for all 58 languages of [stopwords-iso](https://github.com/stopwords-iso/stopwords-iso) (MIT) are bundled with attribution in `pdfreq/data/stopwords/NOTICE.txt`. Stopwords are only ever a query-time mask: `stopwords="auto"` uses each document's detected language, `pdfreq.stopwords.languages()` lists the codes and `pdfreq.stopwords.get(code)` returns a set.
 
-Lemmas are filled in at extraction time. `lemmatizer="simplemma"` (extra `[lemma]`) uses [simplemma](https://github.com/adbar/simplemma); Croatian, Serbian and Bosnian use its `hbs` model. Any callable works; it is called once per distinct surface form per document, without sentence context. With `workers > 1` it must be a module-level function. spaCy:
+Lemmas are filled in at extraction time. `lemmatizer="simplemma"` (extra `[lemma]`) uses [simplemma](https://github.com/adbar/simplemma) in each document's detected language, mapping language codes that simplemma spells differently; languages it does not cover keep their normalized forms and get a warning in the document's quality report. Any callable works; it is called once per distinct surface form per document, without sentence context. With `workers > 1` it must be a module-level function. spaCy:
 
 ```python
 import spacy
 
-_nlp = spacy.load("de_core_news_sm", disable=["parser", "ner"])
+MODELS = {"en": "en_core_web_sm", "fr": "fr_core_news_sm", "ja": "ja_core_news_sm"}
+_loaded = {}
 
 
 def spacy_lemma(token: str, lang: str) -> str:
-    return _nlp(token)[0].lemma_
+    name = MODELS.get(lang)
+    if name is None:
+        return token
+    if name not in _loaded:
+        _loaded[name] = spacy.load(name, disable=["parser", "ner"])
+    return _loaded[name](token)[0].lemma_
 
 
-corpus = pdfreq.load("paper.pdf", lang="de", lemmatizer=spacy_lemma)
+corpus = pdfreq.load("papers/", lemmatizer=spacy_lemma)
 ```
 
-[classla](https://github.com/clarinsi/classla) for Croatian:
+[Stanza](https://stanfordnlp.github.io/stanza/), one pipeline per detected language:
 
 ```python
-import classla
+from functools import lru_cache
 
-_nlp = classla.Pipeline("hr", processors="tokenize,pos,lemma", tokenize_pretokenized=True)
-
-
-def classla_lemma(token: str, lang: str) -> str:
-    return _nlp([[token]]).sentences[0].words[0].lemma
+import stanza
 
 
-corpus = pdfreq.load("rad.pdf", lang="hr", lemmatizer=classla_lemma)
+@lru_cache(maxsize=None)
+def _pipeline(lang: str) -> stanza.Pipeline:
+    return stanza.Pipeline(lang, processors="tokenize,pos,lemma", tokenize_pretokenized=True)
+
+
+def stanza_lemma(token: str, lang: str) -> str:
+    if lang == "und":
+        return token
+    return _pipeline(lang)([[token]]).sentences[0].words[0].lemma or token
+
+
+corpus = pdfreq.load("papers/", lemmatizer=stanza_lemma)
 ```
 
 ### Scanned pages
 
-Pages without a text layer show up in `quality()` and `doc_info(...)["quality"]`. pdfreq never OCRs on its own. With the `[ocr]` extra and Tesseract installed, `ocr=True` runs `ocrmypdf --skip-text` as a subprocess on documents that have such pages and re-extracts; `ocr="force"` OCRs every page.
+Pages without a text layer show up in `quality()` and `doc_info(...)["quality"]`. pdfreq never OCRs on its own. With the `[ocr]` extra and Tesseract installed, `ocr=True` runs `ocrmypdf --skip-text` as a subprocess on documents that have such pages and re-extracts; `ocr="force"` OCRs every page. `ocr_languages="deu+fra"` picks Tesseract's languages; without it pdfreq passes `lang` when you set one, otherwise Tesseract uses its default. Scans that already carry an invisible OCR layer need none of this.
 
 ## Persistence and cache
 
@@ -219,11 +244,22 @@ Extractions are cached under the user cache directory (`$XDG_CACHE_HOME/pdfreq` 
 
 PDFium is not thread-safe, not even across documents, so all PDFium calls inside a process are sequential and multi-file work uses a process pool (`workers=`). Everything after character extraction is vectorized numpy.
 
-`benchmarks/throughput.py` generates a 300-page report (running headers, headings, two-column pages, footnotes) and times extraction. On a 2-core cloud VM it extracts about 90 pages per second (around 170,000 tokens) in a single process, with roughly two thirds of the time spent inside PDFium; the five query kinds it then runs take under 0.1 s together. Numbers vary with hardware and documents.
+On a 2-core cloud VM, pdfreq extracts about 68 pages per second in one process and about 120 with two, the cache makes a repeated load of the same files about 35 times faster, and counts, n-grams and co-occurrence queries on the loaded corpus take milliseconds. For comparison on the same pages: pypdf about 65 pages per second, pdfminer.six about 20, and PDFium's own plain-text dump about 680 (it does no layout analysis at all). `python -m pdfreq_bench perf` measures this on your machine; `benchmarks/throughput.py --pages 300` times one long generated report.
 
-```bash
-python benchmarks/throughput.py --pages 300
-```
+## Benchmarks
+
+The [benchmarks](benchmarks/README.md) compare pdfreq's output with data whose answer is known, and with three text extractors as baselines. The headline numbers:
+
+| Benchmark | What is checked | pdfreq | PDFium text | pypdf | pdfminer.six |
+| --- | --- | --- | --- | --- | --- |
+| Synthetic PDFs, 28 languages incl. Greek, Cyrillic, Hebrew | words in reading order | 0.999 | 0.741 | 0.731 | 0.769 |
+| | per-page word counts exactly right | 1.000 | 0.871 | 0.857 | 0.810 |
+| olmOCR-bench, pages with a text layer | sentences present | 0.870 | 0.821 | 0.756 | 0.676 |
+| | headers and footers absent | 0.698 | 0.358 | 0.390 | 0.372 |
+| | columns read in order | 0.769 | 0.704 | 0.520 | 0.510 |
+| DocLayNet, held-out half (human labels) | word recall | 0.916 | 0.915 | 0.913 | 0.906 |
+
+On the synthetic suite, where every word's truth is known, pdfreq also gets sections, sentences, paragraphs, roles, font sizes, bold and italic, hyphenation, ligatures and language right to within 0.1 %. On DocLayNet's held-out half, whose 2,761 pages were never looked at while tuning, 96.4 % of tokens get the role the human annotators gave their box, 98.2 % of human text boxes are read as one unbroken run, and running headers and footers are found with an F1 of 0.80. Footnotes (F1 0.27) and headings (F1 0.63) are the weakest roles there, and are the first thing to check on your own documents. pdfreq reads the page in the same block order as docling's layout model 98.3 % of the time.
 
 ## Extras
 
@@ -247,7 +283,7 @@ The matrices drop straight into the usual tools. scikit-learn's `TfidfTransforme
 ```python
 from sklearn.feature_extraction.text import TfidfTransformer
 
-counts = corpus.counts(by="section", stopwords="en", min_count=3).compact()
+counts = corpus.counts(by="section", stopwords="auto", min_count=3).compact()
 X = TfidfTransformer().fit_transform(counts.to_scipy())
 terms = counts.vocab.to_numpy()
 labels = counts.rows["title"]
@@ -258,7 +294,7 @@ PyTorch:
 ```python
 import torch
 
-counts = corpus.counts(by="page", stopwords="en")
+counts = corpus.counts(by="page", stopwords="auto")
 X = counts.to_torch(layout="coo", dtype=torch.float32)
 weight = torch.nn.Parameter(torch.randn(X.shape[1], 16))
 page_features = torch.sparse.mm(X, weight)
@@ -279,9 +315,10 @@ corpus.stats(by="document").to_polars()
 
 ## Limitations
 
-- Paragraphs and sentences do not continue across page or column breaks, and words hyphenated across a page break are not joined.
-- Reading order assumes left-to-right horizontal text; vertical and right-to-left scripts are extracted but not reordered.
-- Role and section detection are heuristics. Check `corpus.lines`, `corpus.sections` and `quality()` on your documents and adjust `LayoutConfig` where needed.
+- Paragraphs and sentences do not continue across page breaks, and words hyphenated across a page break are not joined.
+- Vertical text (vertical Japanese or Chinese) is extracted but not reordered.
+- Text drawn as vector outlines or images has no text layer; use `ocr=True` for scans.
+- Role and section detection are heuristics; see the [benchmarks](#benchmarks) for how often they agree with human labels. Check `corpus.lines`, `corpus.sections` and `quality()` on your documents and adjust `LayoutConfig` where needed.
 
 ## Development
 
@@ -292,7 +329,7 @@ ruff check . && ruff format --check . && mypy
 nix flake check
 ```
 
-All test PDFs are generated with reportlab inside the tests (`tests/pdfs.py`); the repository contains no real-world documents.
+All test PDFs are generated with reportlab inside the tests (`tests/pdfs.py` and `benchmarks/pdfreq_bench/synthetic.py`); the repository contains no real-world documents. The benchmarks download theirs at run time (`pip install -e ".[bench]"`, then see [benchmarks/README.md](benchmarks/README.md)).
 
 ## For the robots reading this
 

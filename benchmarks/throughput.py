@@ -34,7 +34,7 @@ def main() -> None:
         assert corpus is not None
         t0 = time.perf_counter()
         corpus.counts(by="page").to_numpy(dense=False)
-        corpus.counts(by="section", stopwords="en")
+        corpus.counts(by="section", stopwords="auto")
         corpus.ngrams(2, by="document")
         corpus.cooccurrence(window=5)
         corpus.stats(by="page")

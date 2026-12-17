@@ -56,7 +56,9 @@ LANGUAGES = (
     "uk",
     "bg",
     "el",
+    "he",
 )
+RIGHT_TO_LEFT = frozenset({"he"})
 CAPTION_WORD = {
     "en": "Figure",
     "de": "Abbildung",
@@ -85,6 +87,7 @@ CAPTION_WORD = {
     "uk": "Рисунок",
     "bg": "Фигура",
     "el": "Σχήμα",
+    "he": "איור",
 }
 ROLES = ("body", "heading", "footnote", "caption", "header_footer")
 _FONT_DIR = os.path.join(matplotlib.get_data_path(), "fonts", "ttf")
@@ -607,7 +610,8 @@ class _Generator:
                     None,
                 )
                 fits = (
-                    anchor is not None
+                    not (line and line[-1].hyphenated)
+                    and anchor is not None
                     and anchor.box is not None
                     and anchor.box[2] + 4.0 + size * 0.6 <= x + w
                 )
@@ -682,13 +686,22 @@ class _Generator:
             if self.o.shuffle:
                 self.rng.shuffle(order)
             order = marks + order
+            rtl = self.o.lang in RIGHT_TO_LEFT
             for kind, args in order:
                 if kind == "text":
                     x, y, font, size, text = args
                     c.setFont(font, size)
-                    c.drawString(x, y, text)
+                    if rtl:
+                        cursor = self.o.page_size[0] - x
+                        for ch in text:
+                            cursor -= pdfmetrics.stringWidth(ch, font, size)
+                            c.drawString(cursor, y, ch)
+                    else:
+                        c.drawString(x, y, text)
                 elif kind == "image":
                     x, y, w, h = args
+                    if rtl:
+                        x = self.o.page_size[0] - x - w
                     c.drawImage(image, x, y, width=w, height=h)
                 else:
                     title, level, y = args
@@ -704,6 +717,17 @@ class _Generator:
 def generate(options: Options, seed: int = 0, name: str | None = None) -> SyntheticDoc:
     gen = _Generator(options, seed)
     pdf, tokens = gen.generate()
+    if options.lang in RIGHT_TO_LEFT:
+        width = options.page_size[0]
+        tokens = [
+            replace(
+                t,
+                box=None
+                if t.box is None
+                else (width - t.box[2], t.box[1], width - t.box[0], t.box[3]),
+            )
+            for t in tokens
+        ]
     return SyntheticDoc(
         name=name or f"synthetic-{options.lang}-{seed}",
         pdf=pdf,
@@ -714,7 +738,7 @@ def generate(options: Options, seed: int = 0, name: str | None = None) -> Synthe
     )
 
 
-def suite(n_docs: int = 24, seed: int = 2026, n_pages: int = 5) -> list[SyntheticDoc]:
+def suite(n_docs: int = 28, seed: int = 2026, n_pages: int = 5) -> list[SyntheticDoc]:
     """A varied set of documents; the same arguments always give the same PDFs."""
     rng = random.Random(seed)
     docs = []
@@ -724,7 +748,7 @@ def suite(n_docs: int = 24, seed: int = 2026, n_pages: int = 5) -> list[Syntheti
         opts = Options(
             n_pages=n_pages,
             lang=lang,
-            family=rng.choice(["sans", "serif"]),
+            family="sans" if lang in RIGHT_TO_LEFT else rng.choice(["sans", "serif"]),
             body_size=rng.choice([9.0, 9.5, 10.0, 10.5, 11.0, 12.0]),
             leading=rng.choice([1.15, 1.2, 1.3, 1.4]),
             columns=layout,
@@ -733,7 +757,7 @@ def suite(n_docs: int = 24, seed: int = 2026, n_pages: int = 5) -> list[Syntheti
             draw_mode=rng.choice(["line", "line", "words", "justified"]),
             shuffle=rng.random() < 0.35,
             hyphenate=rng.choice([0.0, 0.1, 0.25]),
-            ligatures=lang not in ("ru", "uk", "bg", "el"),
+            ligatures=lang not in ("ru", "uk", "bg", "el", "he"),
             footnotes=rng.choice([0.0, 0.3, 0.6]),
             figures=rng.choice([0.0, 0.3, 0.6]),
             page_numbers=rng.choice(["plain", "page_of", "dashes", "roman"]),

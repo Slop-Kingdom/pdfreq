@@ -76,7 +76,7 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("download", help="fetch a dataset into ~/.cache/pdfreq-bench")
     p.add_argument("dataset", choices=["doclaynet", "olmocr", "docling"])
     p = sub.add_parser("synthetic", help="generated PDFs with exact token-level truth")
-    p.add_argument("--docs", type=int, default=24)
+    p.add_argument("--docs", type=int, default=28)
     p.add_argument("--pages", type=int, default=4)
     p.add_argument("--seed", type=int, default=2026)
     p.add_argument("--no-baselines", action="store_true")

@@ -13,7 +13,7 @@ SIMPLEMMA_CODES = {"hr": "hbs", "sr": "hbs", "bs": "hbs", "sh": "hbs", "cnr": "h
 def simplemma_lemmatizer(token: str, lang: str) -> str:
     """Default lemmatizer backed by simplemma (``pip install 'pdfreq[lemma]'``).
 
-    Croatian, Serbian and Bosnian map to simplemma's ``hbs`` model.
+    ISO 639-1 codes that simplemma spells differently are mapped through ``SIMPLEMMA_CODES``.
     """
     simplemma = require("simplemma", "lemma", "the simplemma lemmatizer")
     code = lang.split("-")[0].lower()
