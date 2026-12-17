@@ -16,7 +16,7 @@ from pdfreq.heuristics import Role
 from pdfreq.tokenize import tokenize_text
 
 _PLAIN = TokenizerConfig()
-_DEHYPHEN = re.compile(r"(?<=[^\W\d_])-\n(?=[^\W\d_])")
+_DEHYPHEN = re.compile(r"([^\W\d_]+)-\n([^\W\d_]+)")
 
 
 @dataclass
@@ -91,7 +91,15 @@ def linearize(
             parts.append("\n\n" if para != prev_para else "\n")
         parts.append(piece)
         prev_para = para
-    return _DEHYPHEN.sub("", "".join(parts))
+    surface = corpus.vocab("surface")
+
+    def join(m: re.Match[str]) -> str:
+        head, tail = m.group(1), m.group(2)
+        if f"{head}-{tail}" in surface and f"{head}{tail}" not in surface:
+            return f"{head}-{tail}"
+        return f"{head}{tail}" if tail[:1].islower() else f"{head}-{tail}"
+
+    return _DEHYPHEN.sub(join, "".join(parts))
 
 
 def run_pdfium(pdf: bytes) -> Output:
@@ -145,3 +153,4 @@ def _unicode(text: str) -> str:
 
 
 BASELINES = (run_pdfium, run_pdfminer, run_pypdf)
+BASELINE_NAMES = ("pypdfium2 text", "pdfminer.six", "pypdf")

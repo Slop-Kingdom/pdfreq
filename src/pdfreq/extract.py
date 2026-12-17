@@ -18,7 +18,7 @@ from pdfreq.lemma import resolve_lemmatizer
 from pdfreq.sections import DocumentView, LineTable, build_sections
 from pdfreq.sentences import abbreviations_for, custom_split, learn_abbreviations, split_page
 from pdfreq.sources import resolve_pages
-from pdfreq.tokenize import token_boxes, tokenize_text
+from pdfreq.tokenize import resolve_hyphenation, token_boxes, tokenize_text
 
 FLAG_BOLD = 1
 FLAG_ITALIC = 2
@@ -121,6 +121,32 @@ def _empty_tokens() -> dict[str, np.ndarray]:
     return {k: np.zeros(0, dtype=v) for k, v in dtypes.items()}
 
 
+def _settle_hyphens(
+    token_parts: list[dict[str, np.ndarray]],
+    hyphen_alts: list[tuple[list[str], dict[int, str]]],
+    vocab: dict[str, int],
+    terms: list[str],
+) -> None:
+    if not any(alts for _, alts in hyphen_alts):
+        return
+    attested: Counter[str] = Counter()
+    for surfaces, alts in hyphen_alts:
+        for i, w in enumerate(surfaces):
+            if i not in alts:
+                attested[w] += 1
+    for toks, (surfaces, alts) in zip(token_parts, hyphen_alts):
+        if not alts:
+            continue
+        for i, form in resolve_hyphenation(surfaces, alts, attested).items():
+            v = vocab.get(form)
+            if v is None:
+                v = len(terms)
+                vocab[form] = v
+                terms.append(form)
+            toks["surface"][i] = v
+            surfaces[i] = form
+
+
 def _page_tokens(
     lay: PageLayout,
     pc: _pdfium.PageChars,
@@ -128,8 +154,9 @@ def _page_tokens(
     fonts: _pdfium.FontTable,
     vocab: dict[str, int],
     terms: list[str],
+    alternatives: dict[int, str] | None = None,
 ) -> tuple[dict[str, np.ndarray], list[str]]:
-    starts, ends, surfaces = tokenize_text(lay.text, tcfg)
+    starts, ends, surfaces = tokenize_text(lay.text, tcfg, alternatives)
     n = starts.size
     out = _empty_tokens()
     if n == 0:
@@ -271,6 +298,7 @@ def _extract(
     vocab: dict[str, int] = {}
     surface_terms: list[str] = []
     token_parts: list[dict[str, np.ndarray]] = []
+    hyphen_alts: list[tuple[list[str], dict[int, str]]] = []
     line_parts: list[dict[str, np.ndarray]] = []
     line_texts: list[str] = []
     page_text: list[str] = []
@@ -338,7 +366,9 @@ def _extract(
             warnings.append(
                 {"page": pno, "message": f"{bad} replacement or private-use characters"}
             )
-        toks, surfaces = _page_tokens(lay, pc, tcfg, fonts, vocab, surface_terms)
+        page_alts: dict[int, str] = {}
+        toks, surfaces = _page_tokens(lay, pc, tcfg, fonts, vocab, surface_terms, page_alts)
+        hyphen_alts.append((surfaces, page_alts))
         ntok = toks["surface"].size
         toks["page"] = np.full(ntok, pno, dtype=np.int32)
         toks["line"] = toks["line"] + line_offset
@@ -405,6 +435,7 @@ def _extract(
         tok_offset += ntok
         para_offset += lay.n_paragraphs
         line_offset += lay.n_lines
+    _settle_hyphens(token_parts, hyphen_alts, vocab, surface_terms)
     tokens = _concat(token_parts, TOKEN_FIELDS) if token_parts else _empty_tokens()
     if line_parts:
         line_keys = tuple(line_parts[0].keys())

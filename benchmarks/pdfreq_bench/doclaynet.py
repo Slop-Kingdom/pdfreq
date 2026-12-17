@@ -355,13 +355,16 @@ def by_category(t: Tally, system: str) -> dict[str, Any]:
 
 
 def _one(group: list[Page], baselines: bool) -> dict[str, Tally]:
-    from pdfreq_bench.extract import BASELINES
+    from pdfreq_bench.extract import BASELINE_NAMES, BASELINES
 
     pdf = merge(group) if len(group) > 1 else group[0].pdf
     result = {"pdfreq": evaluate_pdfreq(group, run_pdfreq(pdf))}
     if baselines:
-        for fn in BASELINES:
-            out = fn(pdf)
+        for fn, name in zip(BASELINES, BASELINE_NAMES):
+            try:
+                out = fn(pdf)
+            except Exception:
+                out = Output(name, [[] for _ in group], ["" for _ in group], 0.0)
             if out is not None:
                 result[out.system] = evaluate_text(group, out)
     return result

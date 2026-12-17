@@ -68,7 +68,8 @@ class LayoutConfig:
     column_gap_word_ratio: float = 1.3
     column_trusted_rows: int = 6
     column_min_rows: int = 3
-    column_max_depth: int = 3
+    ocr_layer_order: bool = True
+    column_max_depth: int = 8
     band_fraction: float = 0.075
     furniture_fraction: float = 0.12
     band_gap_ratio: float = 1.4
@@ -86,6 +87,7 @@ class LayoutConfig:
     bold_heading_max_words: int = 12
     bold_standalone_headings: bool = True
     caps_headings: bool = True
+    band_furniture: bool = True
     bold_common_share: float = 0.5
     footnote_size_ratio: float = 0.92
     footnote_region: float = 0.35
@@ -198,6 +200,13 @@ PAGE_NUMBER_RE = re.compile(
     r"^[\s\-–—\[\(|]*(?:[^\W\d_]{1,12}(?:\.\s*|\s+)|[^\W\d_]{1,3}[-–]?(?=#))?"
     r"(?:#(?:\s?[-–]\s?#)?|(?=[ivxl])(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3}))"
     r"(?:\s*(?:[^\W\d_]{1,5}|/|\|)\s*#)?[\s\-–—\]\)|]*$"
+)
+_FURNITURE_CUE_RE = re.compile(
+    r"(?:https?://|\bwww\.|\bdoi\s*:|\bdoi\.org/|©|\(c\)\s*\d{4}|\bet al\b|[\w.-]+@[\w-]+\.\w)",
+    re.IGNORECASE,
+)
+_RUNNING_RE = re.compile(
+    r"^\s*(?:\d{1,4}\s*[|·•—–-]\s*\S.{2,}|\S.{2,}?[^\d\s.,:;(]\s*[|·•—–-]?\s+\d{1,4})\s*$"
 )
 _CAPTION_SEPARATOR_RE = re.compile(r"^\s*(?:[:.–—|]|$)")
 _LETTER_RUN_RE = re.compile(r"[^\W\d_]{3,}")
@@ -312,6 +321,12 @@ def assign_roles(
     if n_pages < cfg.header_footer_min_pages:
         need = cfg.header_footer_min_pages
 
+    single = (
+        np.r_[lines.para[1:] != lines.para[:-1], True]
+        & np.r_[True, lines.para[1:] != lines.para[:-1]]
+    )
+    captions_re = caption_pattern(tuple(cfg.caption_words) or CAPTION_WORDS)
+
     def repeats(i: int) -> bool:
         if lines.band[i] > 0:
             return len({p for p, _ in seen[(int(side[i]), keys[i])]}) >= need
@@ -328,22 +343,24 @@ def assign_roles(
         number = bool(PAGE_NUMBER_RE.match(key))
         bare = number and len(key) <= 12 and not any(ch.isalpha() for ch in key.replace("of", ""))
         plain = len(lines.text[i]) <= 24 and lines.bold[i] < 0.5 and lines.size[i] <= body * 1.05
-        if repeats(i) or (number and (lines.band[i] > 0 or plain or bare)):
+        paged = (
+            bool(_RUNNING_RE.match(lines.text[i]))
+            and lines.size[i] <= body * 1.2
+            and bool(single[i])
+            and not captions_re.match(lines.text[i])
+        )
+        if repeats(i) or (number and (lines.band[i] > 0 or plain or bare)) or paged:
             role[i] = Role.HEADER_FOOTER
     slots = {
         (int(lines.band[i]), round(float(lines.size[i]) * 2) / 2, lines.bold[i] >= 0.5)
         for i in range(n)
         if role[i] == Role.HEADER_FOOTER and lines.band[i] > 0
     }
-    single = (
-        np.r_[lines.para[1:] != lines.para[:-1], True]
-        & np.r_[True, lines.para[1:] != lines.para[:-1]]
-    )
-    captions_re = caption_pattern(tuple(cfg.caption_words) or CAPTION_WORDS)
     for i in range(n):
         slot = (int(lines.band[i]), round(float(lines.size[i]) * 2) / 2, lines.bold[i] >= 0.5)
         if (
             lines.band[i] > 0
+            and abs(float(lines.size[i]) - body) > 0.04 * body
             and role[i] != Role.HEADER_FOOTER
             and keys[i]
             and slot in slots
@@ -351,6 +368,25 @@ def assign_roles(
             and not captions_re.match(lines.text[i])
         ):
             role[i] = Role.HEADER_FOOTER
+    if cfg.band_furniture and n and lines.rotated is not None and lines.rotated.size:
+        for i in np.flatnonzero(lines.rotated).tolist():
+            if role[i] != Role.HEADER_FOOTER and _FURNITURE_CUE_RE.search(lines.text[i]):
+                role[i] = Role.HEADER_FOOTER
+    if cfg.band_furniture and n:
+        local = _page_body(lines, body)
+        line_body = local[np.minimum(lines.page.astype(np.int64), max(local.size - 1, 0))]
+        base_para = int(lines.para.min())
+        para_lines = np.bincount(lines.para - base_para)
+        for i in range(n):
+            if lines.band[i] == 0 or role[i] == Role.HEADER_FOOTER or not keys[i]:
+                continue
+            if para_lines[lines.para[i] - base_para] > 3:
+                continue
+            if lines.size[i] > line_body[i] * 0.9 and not _FURNITURE_CUE_RE.search(lines.text[i]):
+                continue
+            noted = lines.band[i] == 2 and bool(_MARKER_RE.match(lines.text[i]))
+            if not (noted or captions_re.match(lines.text[i])):
+                role[i] = Role.HEADER_FOOTER
 
     outline_keys = {title_key(t) for t in outline_titles if t.strip()}
     captions = caption_pattern(tuple(cfg.caption_words) or CAPTION_WORDS)

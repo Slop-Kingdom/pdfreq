@@ -64,6 +64,23 @@ _GET_ORIGIN = _fast_proto(
     ],
 )
 
+_GET_RENDER_MODE = _fast_proto("FPDFTextObj_GetTextRenderMode", ctypes.c_int, [ctypes.c_void_p])
+
+
+def _render_mode(obj: int) -> int:
+    if not obj:
+        return 0
+    if _GET_RENDER_MODE is not None:
+        return int(_GET_RENDER_MODE(ctypes.c_void_p(obj)))
+    try:
+        return int(
+            raw.FPDFTextObj_GetTextRenderMode(
+                ctypes.cast(ctypes.c_void_p(obj), raw.FPDF_PAGEOBJECT)
+            )
+        )
+    except Exception:
+        return 0
+
 
 def _handle(obj: Any) -> int:
     return ctypes.cast(obj, ctypes.c_void_p).value or 0
@@ -113,6 +130,7 @@ class PageChars:
     rotated: np.ndarray | None = None
     run: np.ndarray | None = None
     unicode_errors: int = 0
+    invisible: np.ndarray | None = None
 
     @property
     def n(self) -> int:
@@ -204,8 +222,9 @@ def read_page_chars(textpage: pdfium.PdfTextPage, fonts: FontTable) -> PageChars
     change = np.ones(n, dtype=bool)
     change[1:] = obj_arr[1:] != obj_arr[:-1]
     starts = np.flatnonzero(change & ~generated)
-    cache: dict[int, tuple[int, float, bool]] = {}
+    cache: dict[int, tuple[int, float, bool, bool]] = {}
     rot = np.zeros(n, dtype=bool)
+    hidden = np.zeros(n, dtype=bool)
     namebuf = ctypes.create_string_buffer(256)
     flags = ctypes.c_int()
     matrix = raw.FS_MATRIX()
@@ -231,18 +250,20 @@ def read_page_chars(textpage: pdfium.PdfTextPage, fonts: FontTable) -> PageChars
             else:
                 name = ""
             fid = fonts.intern(_clean_font_name(name), int(weight), int(flags.value))
-            hit = (fid, float(fs * scale), turned)
+            hit = (fid, float(fs * scale), turned, _render_mode(key) == 3)
             cache[key] = hit
             if raw.FPDFText_HasUnicodeMapError(tp, i):
                 unicode_errors += 1
         font[i] = hit[0]
         size[i] = hit[1]
         rot[i] = hit[2]
+        hidden[i] = hit[3]
     seg = np.cumsum(change) - 1
     first = np.flatnonzero(change)
     font = font[first][seg]
     size = size[first][seg]
     rot = rot[first][seg]
+    hidden = hidden[first][seg]
     hyphen = codes == 2
     codes = codes.copy()
     codes[hyphen] = 0x2D
@@ -264,6 +285,7 @@ def read_page_chars(textpage: pdfium.PdfTextPage, fonts: FontTable) -> PageChars
         rotated=rot,
         run=seg.astype(np.int32),
         unicode_errors=unicode_errors,
+        invisible=hidden,
     )
 
 

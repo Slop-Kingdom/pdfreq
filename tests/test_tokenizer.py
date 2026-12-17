@@ -86,3 +86,17 @@ def test_custom_sentence_splitter(tmp_path) -> None:
     path = pdfs.make_plain(tmp_path / "semi.pdf", [["one two; three four; five"]])
     c = pdfreq.load(path, sentence_splitter=_split_on_semicolons, cache=False)
     assert c.segments("sentence")["tok_start"].tolist() == [0, 2, 4]
+
+
+def test_line_end_hyphens_follow_document_evidence():
+    from collections import Counter
+
+    from pdfreq.tokenize import resolve_hyphenation
+
+    alts: dict[int, str] = {}
+    text = "a well-\nknown nega-\ntive word, well known, some-\nthing and something"
+    _, _, surf = tokenize_text(text, TokenizerConfig(), alts)
+    assert surf[:4] == ["a", "wellknown", "negative", "word"]
+    attested = Counter(w for i, w in enumerate(surf) if i not in alts)
+    chosen = resolve_hyphenation(surf, alts, attested)
+    assert chosen == {1: "well-known"}

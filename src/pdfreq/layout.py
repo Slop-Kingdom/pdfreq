@@ -111,6 +111,65 @@ def _rows(fbase: np.ndarray, fx0: np.ndarray, fsize: np.ndarray, tol: float) -> 
     return out
 
 
+def _stream_lines(
+    fbase: np.ndarray,
+    fx0: np.ndarray,
+    fx1: np.ndarray,
+    fy0: np.ndarray,
+    fy1: np.ndarray,
+    fsize: np.ndarray,
+    height: float,
+    cfg: LayoutConfig,
+) -> list[tuple[np.ndarray, int, int, int, bool]]:
+    lines: list[list[int]] = []
+    for k in range(fbase.size):
+        if lines:
+            cur = lines[-1]
+            last = cur[-1]
+            size = max(float(fsize[last]), float(fsize[k]), 1.0)
+            same_row = abs(float(fbase[k]) - float(fbase[cur[0]])) <= cfg.row_tolerance * size
+            ahead = float(fx0[k]) >= float(fx1[last]) - cfg.backtrack_tolerance * size
+            near = float(fx0[k]) - float(fx1[last]) <= cfg.line_merge_gap_ratio * size
+            if same_row and ahead and near:
+                cur.append(k)
+                continue
+        lines.append([k])
+    arrs = [np.asarray(ln, dtype=np.int64) for ln in lines]
+    blocks: list[int] = []
+    block = -1
+    for i, ln in enumerate(arrs):
+        if i == 0:
+            block = 0
+        else:
+            prev = arrs[i - 1]
+            size = max(float(np.max(fsize[ln])), float(np.max(fsize[prev])), 1.0)
+            drop = float(np.median(fbase[prev])) - float(np.median(fbase[ln]))
+            overlap = min(float(np.max(fx1[ln])), float(np.max(fx1[prev]))) - max(
+                float(np.min(fx0[ln])), float(np.min(fx0[prev]))
+            )
+            if drop <= 0.2 * size or drop > 3.0 * size or overlap <= 0:
+                block += 1
+        blocks.append(block)
+    lefts: dict[int, float] = {}
+    for ln, b in zip(arrs, blocks):
+        lefts[b] = min(lefts.get(b, float("inf")), float(np.min(fx0[ln])))
+    rank = {x: i for i, x in enumerate(sorted({round(v) for v in lefts.values()}))}
+    reach = height * cfg.band_fraction
+    out: list[tuple[np.ndarray, int, int, int, bool]] = []
+    for ln, b in zip(arrs, blocks):
+        top = float(np.max(fy1[ln]))
+        bottom = float(np.min(fy0[ln]))
+        band = (
+            BAND_TOP
+            if height > 0 and top >= height - reach
+            else BAND_BOTTOM
+            if height > 0 and bottom <= reach
+            else BAND_NONE
+        )
+        out.append((ln, b, rank[round(lefts[b])], band, band != BAND_NONE))
+    return out
+
+
 def _attach_scripts(
     rows: list[np.ndarray], fbase: np.ndarray, fx0: np.ndarray, fx1: np.ndarray, fsize: np.ndarray
 ) -> list[np.ndarray]:
@@ -212,7 +271,7 @@ def _find_gutter(
                 rmask = in_run & right
                 gap = float(np.min(a[rmask]) - np.max(b[lmask]))
                 need = max(
-                    cfg.column_gap_min_ratio * float(np.max(sizes[in_run])),
+                    cfg.column_gap_min_ratio * float(np.median(sizes[in_run])),
                     cfg.column_gap_min_points,
                 )
                 same_side = (prow >= i) & (prow < j) & pword & ~((px1 <= m) & (px0 >= m))
@@ -463,35 +522,42 @@ def layout_page(
     inner_space = np.zeros(ii.size, dtype=bool)
     if ii.size > 1:
         inner_space[1:] = ws_before[1:] | space_gap
-    rows = _attach_scripts(_rows(fbase, fx0, fsize, cfg.row_tolerance), fbase, fx0, fx1, fsize)
-    top, bottom = _band_rows(rows, fbase, fy0, fy1, fsize, height, cfg)
+    hidden = pc.invisible[ii] if pc.invisible is not None else None
+    ocr_layer = hidden is not None and hidden.size > 0 and float(np.mean(hidden)) > 0.5
     ordered: list[tuple[np.ndarray, int, int, int, bool]] = []
-    block_id = 0
-    for r in rows[:top]:
-        for line in _split_row_lines(r, fx0, fx1, fsize, cfg.fragment_gap_ratio):
-            ordered.append((line, block_id, 0, BAND_TOP, True))
+    if cfg.ocr_layer_order and ocr_layer:
+        ordered = _stream_lines(fbase, fx0, fx1, fy0, fy1, fsize, height, cfg)
+    else:
+        rows = _attach_scripts(_rows(fbase, fx0, fsize, cfg.row_tolerance), fbase, fx0, fx1, fsize)
+        top, bottom = _band_rows(rows, fbase, fy0, fy1, fsize, height, cfg)
+        block_id = 0
+        for r in rows[:top]:
+            for line in _split_row_lines(r, fx0, fx1, fsize, cfg.fragment_gap_ratio):
+                ordered.append((line, block_id, 0, BAND_TOP, True))
+                block_id += 1
+        blocks = _blocks(rows[top:bottom], fx0, fx1, fsize, fword, cfg, 0)
+        column_left: list[float] = []
+        for blk in blocks:
+            bx0 = min(float(np.min(fx0[r])) for r in blk)
+            column_left.append(bx0)
+        col_rank = {x: i for i, x in enumerate(sorted(set(np.round(column_left, 0).tolist())))}
+        for bi, blk in enumerate(blocks):
+            col = col_rank[float(np.round(column_left[bi], 0))]
+            row_right = np.asarray([float(np.max(fx1[r])) for r in blk])
+            extent = (column_left[bi], float(np.max(row_right)))
+            justified = len(blk) >= 4 and float(np.mean(extent[1] - row_right <= 1.0)) >= 0.5
+            for r in blk:
+                for li, line in enumerate(
+                    _split_row_lines(
+                        r, fx0, fx1, fsize, cfg.line_merge_gap_ratio, extent, justified
+                    )
+                ):
+                    ordered.append((line, block_id, col, BAND_NONE, li > 0))
             block_id += 1
-    blocks = _blocks(rows[top:bottom], fx0, fx1, fsize, fword, cfg, 0)
-    column_left: list[float] = []
-    for blk in blocks:
-        bx0 = min(float(np.min(fx0[r])) for r in blk)
-        column_left.append(bx0)
-    col_rank = {x: i for i, x in enumerate(sorted(set(np.round(column_left, 0).tolist())))}
-    for bi, blk in enumerate(blocks):
-        col = col_rank[float(np.round(column_left[bi], 0))]
-        row_right = np.asarray([float(np.max(fx1[r])) for r in blk])
-        extent = (column_left[bi], float(np.max(row_right)))
-        justified = len(blk) >= 4 and float(np.mean(extent[1] - row_right <= 1.0)) >= 0.5
-        for r in blk:
-            for li, line in enumerate(
-                _split_row_lines(r, fx0, fx1, fsize, cfg.line_merge_gap_ratio, extent, justified)
-            ):
-                ordered.append((line, block_id, col, BAND_NONE, li > 0))
-        block_id += 1
-    for r in rows[bottom:]:
-        for line in _split_row_lines(r, fx0, fx1, fsize, cfg.fragment_gap_ratio):
-            ordered.append((line, block_id, 0, BAND_BOTTOM, True))
-            block_id += 1
+        for r in rows[bottom:]:
+            for line in _split_row_lines(r, fx0, fx1, fsize, cfg.fragment_gap_ratio):
+                ordered.append((line, block_id, 0, BAND_BOTTOM, True))
+                block_id += 1
     nl = len(ordered)
     frag_seq = np.concatenate([o[0] for o in ordered]).astype(np.int64)
     frags_per_line = np.fromiter((len(o[0]) for o in ordered), dtype=np.int64, count=nl)
@@ -571,6 +637,7 @@ def layout_page(
         _line_heads(codes, sep, bounds),
         block_geom,
         cfg,
+        max(cfg.size_change_ratio, 0.25) if ocr_layer else cfg.size_change_ratio,
     )
     started = True
     for li in range(1, nl):
@@ -711,13 +778,14 @@ class _Paragraphs:
     heads: list[str]
     geom: dict[int, tuple[float, float, float]]
     cfg: LayoutConfig
+    size_tolerance: float = 0.05
 
     def _size(self, li: int) -> float:
         return float(self.lsize[li]) or float(self.lgsize[li])
 
     def _same_style(self, a: int, b: int) -> bool:
         sa, sb = self._size(a), self._size(b)
-        if abs(sa - sb) > self.cfg.size_change_ratio * max(sa, sb, 1.0):
+        if abs(sa - sb) > self.size_tolerance * max(sa, sb, 1.0):
             return False
         return (self.lbold[a] >= 0.5) == (self.lbold[b] >= 0.5)
 

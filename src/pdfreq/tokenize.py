@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import sys
 import unicodedata
+from collections import Counter
 from functools import lru_cache
 
 import numpy as np
@@ -82,30 +83,66 @@ def word_pattern(cfg: TokenizerConfig) -> re.Pattern[str]:
 
 def _resolve_breaks(
     text: str, start: int, end: int, split_hyphens: bool
-) -> list[tuple[int, int, str]]:
+) -> list[tuple[int, int, str, str | None]]:
     raw = text[start:end]
     pieces = raw.split("-\n")
-    out: list[tuple[int, int, str]] = []
+    out: list[tuple[int, int, str, str | None]] = []
     cur_start = start
     cur = pieces[0]
+    kept = pieces[0]
+    joined = False
     pos = start + len(pieces[0])
     for piece in pieces[1:]:
         piece_start = pos + 2
         if piece[:1].islower():
             cur = cur + piece
+            kept = kept + "-" + piece
+            joined = True
         elif split_hyphens:
-            out.append((cur_start, pos, cur))
+            out.append((cur_start, pos, cur, kept if joined else None))
             cur_start = piece_start
-            cur = piece
+            cur = kept = piece
+            joined = False
         else:
             cur = cur + "-" + piece
+            kept = kept + "-" + piece
         pos = piece_start + len(piece)
-    out.append((cur_start, end, cur))
+    out.append((cur_start, end, cur, kept if joined else None))
     return out
 
 
-def tokenize_text(text: str, cfg: TokenizerConfig) -> tuple[np.ndarray, np.ndarray, list[str]]:
-    """Return token start offsets, end offsets and surface forms for one page of text."""
+def resolve_hyphenation(
+    surfaces: list[str], alternatives: dict[int, str], attested: Counter[str]
+) -> dict[int, str]:
+    """Choose, for each word joined across a line-end hyphen, the joined or the hyphenated form.
+
+    ``attested`` counts word forms seen without a line break in the same document. The joined
+    form wins when it is attested; the hyphenated form wins when it is attested, or when both of
+    its parts occur as words of their own; otherwise the hyphen is taken as a soft break.
+    """
+    out: dict[int, str] = {}
+    for i, hyphenated in alternatives.items():
+        joined = surfaces[i]
+        if attested.get(joined, 0) or attested.get(joined.lower(), 0):
+            continue
+        parts = hyphenated.split("-")
+        whole = attested.get(hyphenated, 0) or attested.get(hyphenated.lower(), 0)
+        words = all(
+            len(p) >= 2 and (attested.get(p, 0) or attested.get(p.lower(), 0)) for p in parts
+        )
+        if whole or words:
+            out[i] = hyphenated
+    return out
+
+
+def tokenize_text(
+    text: str, cfg: TokenizerConfig, alternatives: dict[int, str] | None = None
+) -> tuple[np.ndarray, np.ndarray, list[str]]:
+    """Return token start offsets, end offsets and surface forms for one page of text.
+
+    When ``alternatives`` is given, it receives the hyphenated spelling of every token that was
+    joined across a line-end hyphen, keyed by token index.
+    """
     starts: list[int] = []
     ends: list[int] = []
     surfaces: list[str] = []
@@ -130,8 +167,10 @@ def tokenize_text(text: str, cfg: TokenizerConfig) -> tuple[np.ndarray, np.ndarr
         for m in pat.finditer(text):
             tok = m.group()
             if join and "\n" in tok:
-                for s, e, t in _resolve_breaks(text, m.start(), m.end(), cfg.split_hyphens):
+                for s, e, t, alt in _resolve_breaks(text, m.start(), m.end(), cfg.split_hyphens):
                     if len(t) >= min_len:
+                        if alt is not None and alternatives is not None:
+                            alternatives[len(surfaces)] = alt
                         starts.append(s)
                         ends.append(e)
                         surfaces.append(t)
