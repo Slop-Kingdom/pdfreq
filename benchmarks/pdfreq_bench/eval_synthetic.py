@@ -179,3 +179,36 @@ def summarize(t: Tally, system: str) -> dict[str, Any]:
             }
         )
     return out
+
+
+def _one(doc: SyntheticDoc, baselines: bool) -> dict[str, Tally]:
+    from pdfreq_bench.extract import BASELINE_NAMES, BASELINES, run_pdfreq
+
+    out = {"pdfreq": evaluate(doc, run_pdfreq(doc.pdf))}
+    if baselines:
+        for fn, name in zip(BASELINES, BASELINE_NAMES):
+            try:
+                res = fn(doc.pdf)
+            except Exception:
+                res = None
+            if res is not None:
+                out[name] = evaluate(doc, res)
+    return out
+
+
+def run(
+    n_docs: int = 24, seed: int = 2026, n_pages: int = 4, baselines: bool = True
+) -> dict[str, Any]:
+    """Generate the synthetic suite and score pdfreq (and text baselines) against its truth."""
+    from pdfreq_bench import synthetic
+
+    docs = synthetic.suite(n_docs, seed=seed, n_pages=n_pages)
+    totals: dict[str, Tally] = {}
+    for d in docs:
+        for system, tally in _one(d, baselines).items():
+            totals.setdefault(system, Tally()).merge(tally)
+    return {
+        "dataset": f"synthetic ({n_docs} documents x {n_pages} pages, seed {seed})",
+        "languages": sorted({d.options.lang for d in docs}),
+        "systems": {s: summarize(t, s) for s, t in totals.items()},
+    }
