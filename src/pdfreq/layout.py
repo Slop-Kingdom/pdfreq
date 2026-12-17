@@ -110,55 +110,131 @@ def _rows(fbase: np.ndarray, fx0: np.ndarray, fsize: np.ndarray, tol: float) -> 
     return out
 
 
+def _attach_scripts(
+    rows: list[np.ndarray], fbase: np.ndarray, fx0: np.ndarray, fx1: np.ndarray, fsize: np.ndarray
+) -> list[np.ndarray]:
+    alive = [True] * len(rows)
+    merged = list(rows)
+    for i, r in enumerate(rows):
+        small = float(np.max(fsize[r]))
+        for host_i in (i + 1, i - 1):
+            if not 0 <= host_i < len(rows) or not alive[host_i] or host_i == i:
+                continue
+            host = merged[host_i]
+            hs = float(np.median(fsize[host]))
+            if small > 0.8 * hs:
+                continue
+            lift = float(np.min(fbase[r])) - float(np.median(fbase[host]))
+            if not -0.35 * hs <= lift <= 0.7 * hs:
+                continue
+            after = fx0[r][:, None] - fx1[host][None, :]
+            before = fx0[host][None, :] - fx1[r][:, None]
+            touch = ((after >= -0.5) & (after <= 0.6 * hs)) | (
+                (before >= -0.5) & (before <= 0.6 * hs)
+            )
+            if not bool(np.all(np.any(touch, axis=1))):
+                continue
+            joined = np.concatenate([host, r])
+            merged[host_i] = joined[np.argsort(fx0[joined], kind="stable")]
+            alive[i] = False
+            break
+    return [m for m, a in zip(merged, alive) if a]
+
+
 def _find_gutter(
-    rows: list[np.ndarray], fx0: np.ndarray, fx1: np.ndarray, fsize: np.ndarray, cfg: LayoutConfig
+    rows: list[np.ndarray],
+    fx0: np.ndarray,
+    fx1: np.ndarray,
+    fsize: np.ndarray,
+    fword: np.ndarray,
+    cfg: LayoutConfig,
 ) -> tuple[float, list[tuple[int, int]]] | None:
-    candidates: list[float] = []
-    for r in rows:
+    if len(rows) < cfg.column_min_rows:
+        return None
+    frags = np.concatenate(rows)
+    frow = np.repeat(np.arange(len(rows)), [len(r) for r in rows])
+    a = fx0[frags]
+    b = fx1[frags]
+    sizes = fsize[frags]
+    words = fword[frags]
+    lo = float(np.min(a))
+    hi = float(np.max(b))
+    if hi - lo < 4 * cfg.column_gap_min_points:
+        return None
+    pair_row: list[int] = []
+    pair_x1: list[float] = []
+    pair_x0: list[float] = []
+    pair_size: list[float] = []
+    for ri, r in enumerate(rows):
         if len(r) < 2:
             continue
-        xs0 = fx0[r]
-        xs1 = fx1[r]
-        gaps = xs0[1:] - xs1[:-1]
-        need = np.maximum(
-            cfg.column_gap_min_ratio * np.maximum(fsize[r][1:], fsize[r][:-1]),
-            cfg.column_gap_min_points,
-        )
-        for j in np.flatnonzero(gaps >= need).tolist():
-            candidates.append(float((xs1[j] + xs0[j + 1]) / 2))
-    if not candidates:
-        return None
-    cand = np.round(np.asarray(candidates) / 4.0) * 4.0
-    uniq = np.unique(cand)
-    best: tuple[int, float, list[tuple[int, int]]] | None = None
-    for m in uniq.tolist():
-        compatible = np.empty(len(rows), dtype=bool)
-        split = np.empty(len(rows), dtype=bool)
-        for i, r in enumerate(rows):
-            a = fx0[r]
-            b = fx1[r]
-            compatible[i] = not bool(np.any((a < m) & (b > m)))
-            split[i] = bool(np.any(b <= m)) and bool(np.any(a >= m))
+        o = r[np.argsort(fx0[r], kind="stable")]
+        pair_row.extend([ri] * (len(o) - 1))
+        pair_x1.extend(fx1[o[:-1]].tolist())
+        pair_x0.extend(fx0[o[1:]].tolist())
+        pair_size.extend(np.maximum(fsize[o[:-1]], fsize[o[1:]]).tolist())
+    prow = np.asarray(pair_row, dtype=np.int64)
+    px1 = np.asarray(pair_x1, dtype=np.float64)
+    px0 = np.asarray(pair_x0, dtype=np.float64)
+    pgap = px0 - px1
+    pword = pgap > 0.15 * np.asarray(pair_size, dtype=np.float64)
+    step = 4.0
+    grid = np.arange(lo + 0.12 * (hi - lo), hi - 0.12 * (hi - lo), step)
+    nrows = len(rows)
+    best: tuple[tuple[float, int, int, float], float, list[tuple[int, int]]] | None = None
+    for m in grid.tolist():
+        cross = (a < m) & (b > m)
+        left = b <= m
+        right = a >= m
+        crossing_rows = np.bincount(frow[cross], minlength=nrows) > 0
+        left_rows = np.bincount(frow[left], minlength=nrows) > 0
+        right_rows = np.bincount(frow[right], minlength=nrows) > 0
+        compatible = ~crossing_rows
         runs: list[tuple[int, int]] = []
-        score = 0
+        score = 0.0
+        covered = 0
+        min_gap = float("inf")
         i = 0
-        while i < len(rows):
+        while i < nrows:
             if not compatible[i]:
                 i += 1
                 continue
             j = i
-            while j < len(rows) and compatible[j]:
+            while j < nrows and compatible[j]:
                 j += 1
-            s = int(np.sum(split[i:j]))
-            if s >= cfg.column_min_rows:
-                runs.append((i, j))
-                score += s
+            n_left = int(np.sum(left_rows[i:j]))
+            n_right = int(np.sum(right_rows[i:j]))
+            lone = min(n_left, n_right) >= 2 and max(n_left, n_right) >= cfg.column_trusted_rows + 2
+            if min(n_left, n_right) >= cfg.column_min_rows or lone:
+                in_run = (frow >= i) & (frow < j)
+                lmask = in_run & left
+                rmask = in_run & right
+                gap = float(np.min(a[rmask]) - np.max(b[lmask]))
+                need = max(
+                    cfg.column_gap_min_ratio * float(np.max(sizes[in_run])),
+                    cfg.column_gap_min_points,
+                )
+                same_side = (prow >= i) & (prow < j) & pword & ~((px1 <= m) & (px0 >= m))
+                spaced = np.concatenate([words[in_run & (words > 0.15 * sizes)], pgap[same_side]])
+                if spaced.size and min(n_left, n_right) < cfg.column_trusted_rows:
+                    need = max(need, cfg.column_gap_word_ratio * float(np.median(spaced)))
+                if gap >= need:
+                    runs.append((i, j))
+                    score += min(n_left, n_right)
+                    covered += j - i
+                    min_gap = min(min_gap, gap)
             i = j
-        if runs and (best is None or score > best[0]):
-            best = (score, m, runs)
+        key = (score, covered, -len(runs), min_gap)
+        if runs and (best is None or key > best[0]):
+            best = (key, m, runs)
     if best is None:
         return None
-    return best[1], best[2]
+    _, m, runs = best
+    i, j = runs[0]
+    in_run = (frow >= i) & (frow < j)
+    left_edge = float(np.max(b[in_run & (b <= m)]))
+    right_edge = float(np.min(a[in_run & (a >= m)]))
+    return (left_edge + right_edge) / 2.0, runs
 
 
 def _blocks(
@@ -166,6 +242,7 @@ def _blocks(
     fx0: np.ndarray,
     fx1: np.ndarray,
     fsize: np.ndarray,
+    fword: np.ndarray,
     cfg: LayoutConfig,
     depth: int,
 ) -> list[list[np.ndarray]]:
@@ -174,7 +251,7 @@ def _blocks(
         return []
     if depth >= cfg.column_max_depth:
         return [rows]
-    found = _find_gutter(rows, fx0, fx1, fsize, cfg)
+    found = _find_gutter(rows, fx0, fx1, fsize, fword, cfg)
     if found is None:
         return [rows]
     m, runs = found
@@ -182,27 +259,42 @@ def _blocks(
     pos = 0
     for start, end in runs:
         if start > pos:
-            out.extend(_blocks(rows[pos:start], fx0, fx1, fsize, cfg, depth + 1))
+            out.extend(_blocks(rows[pos:start], fx0, fx1, fsize, fword, cfg, depth + 1))
         seg = rows[start:end]
         centers = [(fx0[r] + fx1[r]) / 2 for r in seg]
         left = [r[c < m] for r, c in zip(seg, centers)]
         right = [r[c >= m] for r, c in zip(seg, centers)]
-        out.extend(_blocks(left, fx0, fx1, fsize, cfg, depth + 1))
-        out.extend(_blocks(right, fx0, fx1, fsize, cfg, depth + 1))
+        out.extend(_blocks(left, fx0, fx1, fsize, fword, cfg, depth + 1))
+        out.extend(_blocks(right, fx0, fx1, fsize, fword, cfg, depth + 1))
         pos = end
     if pos < len(rows):
-        out.extend(_blocks(rows[pos:], fx0, fx1, fsize, cfg, depth + 1))
+        out.extend(_blocks(rows[pos:], fx0, fx1, fsize, fword, cfg, depth + 1))
     return out
 
 
 def _split_row_lines(
-    row: np.ndarray, fx0: np.ndarray, fx1: np.ndarray, fsize: np.ndarray, gap_ratio: float
+    row: np.ndarray,
+    fx0: np.ndarray,
+    fx1: np.ndarray,
+    fsize: np.ndarray,
+    gap_ratio: float,
+    extent: tuple[float, float] | None = None,
+    justified: bool = False,
 ) -> list[np.ndarray]:
     if len(row) == 1:
         return [row]
     gaps = fx0[row][1:] - fx1[row][:-1]
     limit = gap_ratio * np.maximum(fsize[row][1:], fsize[row][:-1])
     cuts = np.flatnonzero(gaps > limit) + 1
+    if cuts.size and extent is not None:
+        em = float(np.max(fsize[row]))
+        spans = fx0[row[0]] - extent[0] <= em and extent[1] - fx1[row[-1]] <= em
+        wide = gaps[gaps > 0.15 * em]
+        even = (wide.size > 1 and float(np.max(wide)) <= 1.5 * float(np.min(wide))) or (
+            wide.size == 1 and justified
+        )
+        if spans and even and bool(np.all(gaps > -0.5)):
+            return [row]
     return [p for p in np.split(row, cuts) if len(p)]
 
 
@@ -362,10 +454,15 @@ def layout_page(
     mid = (fstart + fend - 1) // 2
     fbase = B[mid]
     fsize = G[mid]
+    char_gap = np.zeros(ii.size, dtype=np.float32)
+    if ii.size > 1:
+        char_gap[1:] = np.maximum(X0[1:] - X1[:-1], 0.0)
+    char_gap[fstart] = 0.0
+    fword = np.maximum.reduceat(char_gap, fstart)
     inner_space = np.zeros(ii.size, dtype=bool)
     if ii.size > 1:
         inner_space[1:] = ws_before[1:] | space_gap
-    rows = _rows(fbase, fx0, fsize, cfg.row_tolerance)
+    rows = _attach_scripts(_rows(fbase, fx0, fsize, cfg.row_tolerance), fbase, fx0, fx1, fsize)
     top, bottom = _band_rows(rows, fbase, fy0, fy1, fsize, height, cfg)
     ordered: list[tuple[np.ndarray, int, int, int, bool]] = []
     block_id = 0
@@ -373,7 +470,7 @@ def layout_page(
         for line in _split_row_lines(r, fx0, fx1, fsize, cfg.fragment_gap_ratio):
             ordered.append((line, block_id, 0, BAND_TOP, True))
             block_id += 1
-    blocks = _blocks(rows[top:bottom], fx0, fx1, fsize, cfg, 0)
+    blocks = _blocks(rows[top:bottom], fx0, fx1, fsize, fword, cfg, 0)
     column_left: list[float] = []
     for blk in blocks:
         bx0 = min(float(np.min(fx0[r])) for r in blk)
@@ -381,9 +478,12 @@ def layout_page(
     col_rank = {x: i for i, x in enumerate(sorted(set(np.round(column_left, 0).tolist())))}
     for bi, blk in enumerate(blocks):
         col = col_rank[float(np.round(column_left[bi], 0))]
+        row_right = np.asarray([float(np.max(fx1[r])) for r in blk])
+        extent = (column_left[bi], float(np.max(row_right)))
+        justified = len(blk) >= 4 and float(np.mean(extent[1] - row_right <= 1.0)) >= 0.5
         for r in blk:
             for li, line in enumerate(
-                _split_row_lines(r, fx0, fx1, fsize, cfg.line_merge_gap_ratio)
+                _split_row_lines(r, fx0, fx1, fsize, cfg.line_merge_gap_ratio, extent, justified)
             ):
                 ordered.append((line, block_id, col, BAND_NONE, li > 0))
         block_id += 1
@@ -446,22 +546,43 @@ def layout_page(
     for li in range(nl):
         block_lines.setdefault(int(lblock[li]), []).append(li)
     block_geom = {b: _block_geometry(ls, lx0, lx1, lbase, lgsize) for b, ls in block_lines.items()}
-    tails = _line_tails(codes, bounds)
+    word_starts = np.flatnonzero(sep == 1)
+    k = np.searchsorted(word_starts, starts_idx, side="right")
+    first_end = np.where(
+        k < word_starts.size,
+        word_starts[np.minimum(k, max(word_starts.size - 1, 0))]
+        if word_starts.size
+        else bounds[1:],
+        bounds[1:],
+    )
+    first_end = np.minimum(first_end, bounds[1:]) - 1
+    first_w = (X1[seq[first_end]] - lx0).astype(np.float32)
+    paras = _Paragraphs(
+        lx0,
+        lx1,
+        lbase,
+        lsize,
+        lgsize,
+        lbold,
+        lblock,
+        first_w,
+        _line_tails(codes, bounds),
+        block_geom,
+        cfg,
+    )
+    started = True
     for li in range(1, nl):
         cur_block = int(lblock[li])
-        if (
-            cur_block != int(lblock[li - 1])
-            or lband[li] != BAND_NONE
-            or lband[li - 1] != BAND_NONE
-            or force_para[li]
-        ):
+        prev_block = int(lblock[li - 1])
+        if lband[li] != BAND_NONE or lband[li - 1] != BAND_NONE or force_para[li]:
             new = True
+        elif cur_block != prev_block:
+            new = not paras.continues(li)
         else:
-            new = _paragraph_break(
-                li, block_geom[cur_block], lx0, lx1, lbase, lsize, lgsize, lbold, tails, cfg
-            )
+            new = paras.within(li, started)
         if new:
             pid += 1
+        started = new
         para[li] = pid
     n_paragraphs = pid + 1
     nsep = sep
@@ -545,48 +666,83 @@ def _block_geometry(
         left = float(np.min(xs))
         right = float(np.max(lx1[block]))
     bases = lbase[block]
+    sizes = np.maximum(lgsize[block], 1.0)
     diffs = bases[:-1] - bases[1:]
-    diffs = diffs[diffs > 0.5]
-    if diffs.size:
-        spacing = float(np.median(diffs))
-    else:
-        spacing = float(np.max(lgsize[block])) * 1.2
+    rel = diffs / np.maximum(sizes[:-1], sizes[1:])
+    rel = rel[diffs > 0.5]
+    spacing = float(np.median(rel)) if rel.size else 1.2
     return left, right, spacing
 
 
-def _paragraph_break(
-    li: int,
-    geom: tuple[float, float, float],
-    lx0: np.ndarray,
-    lx1: np.ndarray,
-    lbase: np.ndarray,
-    lsize: np.ndarray,
-    lgsize: np.ndarray,
-    lbold: np.ndarray,
-    tails: list[str],
-    cfg: LayoutConfig,
-) -> bool:
-    prev = li - 1
-    left, right, spacing = geom
-    size_a = float(lsize[prev]) or float(lgsize[prev])
-    size_b = float(lsize[li]) or float(lgsize[li])
-    big = max(size_a, size_b, 1.0)
-    if abs(size_a - size_b) > cfg.size_change_ratio * big:
-        return True
-    if (lbold[prev] >= 0.5) != (lbold[li] >= 0.5):
-        return True
-    dy = float(lbase[prev] - lbase[li])
-    if dy > cfg.paragraph_gap_ratio * spacing or dy > cfg.paragraph_gap_max_ratio * big:
-        return True
-    width = max(right - left, 1.0)
-    ind_b = float(lx0[li]) - left
-    ind_a = float(lx0[prev]) - left
-    if (
-        cfg.indent_min_ratio * size_b < ind_b < cfg.indent_max_ratio * size_b
-        and ind_a <= cfg.indent_min_ratio * size_a
-    ):
-        return True
-    return bool(
-        float(lx1[prev]) < right - cfg.short_line_fraction * width
-        and ends_with_terminal(tails[prev])
-    )
+@dataclass
+class _Paragraphs:
+    lx0: np.ndarray
+    lx1: np.ndarray
+    lbase: np.ndarray
+    lsize: np.ndarray
+    lgsize: np.ndarray
+    lbold: np.ndarray
+    lblock: np.ndarray
+    first_w: np.ndarray
+    tails: list[str]
+    geom: dict[int, tuple[float, float, float]]
+    cfg: LayoutConfig
+
+    def _size(self, li: int) -> float:
+        return float(self.lsize[li]) or float(self.lgsize[li])
+
+    def _same_style(self, a: int, b: int) -> bool:
+        sa, sb = self._size(a), self._size(b)
+        if abs(sa - sb) > self.cfg.size_change_ratio * max(sa, sb, 1.0):
+            return False
+        return (self.lbold[a] >= 0.5) == (self.lbold[b] >= 0.5)
+
+    def _ended_early(self, prev: int, li: int, right: float) -> bool:
+        room = right - float(self.lx1[prev])
+        needed = float(self.first_w[li]) + self.cfg.space_gap_ratio * self._size(li)
+        return ends_with_terminal(self.tails[prev]) and room > needed
+
+    def _gap_break(self, prev: int, li: int, spacing: float) -> bool:
+        dy = float(self.lbase[prev] - self.lbase[li])
+        gbig = max(float(self.lgsize[prev]), float(self.lgsize[li]), 1.0)
+        big = max(self._size(prev), self._size(li), 1.0)
+        return (
+            dy > self.cfg.paragraph_gap_ratio * spacing * gbig
+            or dy > self.cfg.paragraph_gap_max_ratio * big
+        )
+
+    def within(self, li: int, prev_started: bool) -> bool:
+        prev = li - 1
+        cfg = self.cfg
+        if not self._same_style(prev, li):
+            return True
+        left, right, spacing = self.geom[int(self.lblock[li])]
+        if self._gap_break(prev, li, spacing):
+            return True
+        size_b = self._size(li)
+        ind_b = float(self.lx0[li]) - left
+        ind_a = float(self.lx0[prev]) - left
+        if (
+            cfg.indent_min_ratio * size_b < ind_b < cfg.indent_max_ratio * size_b
+            and ind_a <= cfg.indent_min_ratio * self._size(prev)
+        ):
+            nxt = li + 1
+            same_next = nxt < len(self.lx0) and int(self.lblock[nxt]) == int(self.lblock[li])
+            hanging = prev_started and (
+                not same_next or abs(float(self.lx0[nxt]) - float(self.lx0[li])) < 1.0
+            )
+            if not hanging:
+                return True
+        return self._ended_early(prev, li, right)
+
+    def continues(self, li: int) -> bool:
+        prev = li - 1
+        if not self._same_style(prev, li):
+            return False
+        left_a, right_a, spacing = self.geom[int(self.lblock[prev])]
+        left_b = self.geom[int(self.lblock[li])][0]
+        if float(self.lbase[li]) < float(self.lbase[prev]) and self._gap_break(prev, li, spacing):
+            return False
+        if float(self.lx0[li]) - left_b > self.cfg.indent_min_ratio * self._size(li):
+            return False
+        return not self._ended_early(prev, li, right_a)

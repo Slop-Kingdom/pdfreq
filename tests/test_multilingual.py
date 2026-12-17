@@ -8,12 +8,12 @@ import pytest
 
 import pdfreq
 import pdfs
-from langsamples import SAMPLES
 from pdfreq.config import TokenizerConfig
 from pdfreq.heuristics import CAPTION_WORDS, PAGE_NUMBER_RE, caption_pattern, furniture_key
 from pdfreq.language import detect
 from pdfreq.sentences import abbreviations_for, learn_abbreviations, split_page
 from pdfreq.tokenize import tokenize_text
+from pdfreq_bench.samples import SAMPLES
 
 
 def _words(text: str) -> list[str]:

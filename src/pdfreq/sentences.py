@@ -172,8 +172,18 @@ def split_page(
             prev = k - 1
             if tok_end[prev] == punct_start:
                 word = surfaces[prev]
-                if len(word) == 1 or word.casefold() in abbreviations:
+                if word.casefold() in abbreviations:
                     continue
+                if len(word) == 1:
+                    if word.isupper():
+                        continue
+                    before = int(tok_start[prev]) - 1
+                    chained = before >= 0 and text[before] == "."
+                    nxt_end = int(tok_end[k])
+                    if chained or (
+                        len(surfaces[k]) == 1 and nxt_end < len(text) and text[nxt_end] == "."
+                    ):
+                        continue
             elif ordinal and punct_start > 0 and text[punct_start - 1].isdigit():
                 j = punct_start - 1
                 while j > 0 and text[j - 1].isdigit():

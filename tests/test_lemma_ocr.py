@@ -43,7 +43,7 @@ def _wrap(text: str, width: int = 80) -> list[str]:
 
 @pytest.mark.skipif(importlib.util.find_spec("simplemma") is None, reason="simplemma not installed")
 def test_simplemma_with_detected_language(tmp_path: Path) -> None:
-    from langsamples import SAMPLES
+    from pdfreq_bench.samples import SAMPLES
 
     path = pdfs.make_plain(
         tmp_path / "fr.pdf", [_wrap(SAMPLES["fr"]) + ["Les enfants regardaient les maisons."]]

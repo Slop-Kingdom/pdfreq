@@ -38,14 +38,25 @@ def _line_for(
     on_page = np.flatnonzero(lines.page == page)
     if on_page.size == 0:
         return None
-    if title:
-        key = title_key(title)
-        if key:
-            for li in on_page.tolist():
-                if lines.role[li] == Role.HEADING:
-                    lk = title_key(lines.text[li])
-                    if lk and (lk == key or key.startswith(lk) or lk.startswith(key)):
-                        return int(li)
+    key = title_key(title) if title else ""
+    if key:
+        exact: list[int] = []
+        partial: list[int] = []
+        for li in on_page.tolist():
+            if lines.role[li] != Role.HEADING:
+                continue
+            lk = title_key(lines.text[li])
+            if not lk:
+                continue
+            if lk == key:
+                exact.append(li)
+            elif key.startswith(lk) or lk.startswith(key):
+                partial.append(li)
+        for found in (exact, partial):
+            if found:
+                if y is None:
+                    return int(found[0])
+                return int(min(found, key=lambda li: abs(float(lines.y1[li]) - y)))
     if y is not None:
         for li in on_page.tolist():
             if lines.role[li] == Role.HEADER_FOOTER:

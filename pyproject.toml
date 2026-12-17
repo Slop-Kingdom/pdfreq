@@ -57,19 +57,19 @@ include = ["src/pdfreq", "tests", "benchmarks", "README.md", "LICENSE", "pyproje
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["tests"]
+pythonpath = ["tests", "benchmarks"]
 addopts = "-ra"
 
 [tool.ruff]
 line-length = 100
 target-version = "py310"
-src = ["src", "tests"]
+src = ["src", "tests", "benchmarks"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "C4", "SIM"]
 ignore = ["E501", "SIM108", "B905"]
 
 [tool.mypy]
-files = ["src/pdfreq"]
+files = ["src/pdfreq", "benchmarks/pdfreq_bench"]
 ignore_missing_imports = true
 warn_unused_ignores = false

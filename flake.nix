@@ -34,6 +34,7 @@
           ./LICENSE
           ./src
           ./tests
+          ./benchmarks
         ];
       };
 
@@ -67,6 +68,7 @@
             ps.pytestCheckHook
             ps.reportlab
             ps.pillow
+            ps.matplotlib
           ]
           ++ builtins.filter usable [
             ps.scipy
