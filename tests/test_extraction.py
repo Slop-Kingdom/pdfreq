@@ -54,7 +54,7 @@ def test_tokens_have_layout(sample: pdfreq.Corpus) -> None:
     j = int(np.flatnonzero(words == "paragraph")[0])
     assert t.font_size[j] == 10 and not t.bold[j]
     assert abs(float(t.x0[i]) - 72) < 1
-    assert sample.fonts["name"][t.font_id[i]].startswith("BitstreamVeraSans")
+    assert sample.fonts["name"][t.font_id[i]] == "DejaVuSans-Bold"
 
 
 def test_ligatures_hyphenation_and_diacritics(sample: pdfreq.Corpus) -> None:
@@ -62,9 +62,9 @@ def test_ligatures_hyphenation_and_diacritics(sample: pdfreq.Corpus) -> None:
     surface = set(sample.vocab("surface").terms)
     assert {"first", "flow", "comprehensive", "well-known", "don't"} <= norm
     assert not {"compre", "hensive", "f", "irst"} & norm
-    assert {"čaša", "ćevap", "šuma", "žaba", "đak", "čakovec"} <= norm
-    assert {"Mädchen", "Größe", "Übung", "schön", "Straße", "Čakovec"} <= surface
-    assert {"mädchen", "grösse", "übung", "strasse"} <= norm
+    assert {"café", "naïve", "façade", "ångström", "øresund", "łódź", "dvořák"} <= norm
+    assert {"Größe", "Čakovec", "İstanbul", "Αθήνα", "Москва"} <= surface
+    assert {"grösse", "čakovec", "i\u0307stanbul", "αθήνα", "москва"} <= norm
 
 
 def test_roles(sample: pdfreq.Corpus) -> None:
@@ -105,11 +105,12 @@ def test_doc_info(sample: pdfreq.Corpus, sample_pdf) -> None:
     assert len(links) == 1 and links[0]["url"] == pdfs.SAMPLE_URL and links[0]["page"] == 1
     assert links[0]["bbox"][0] == 72
     names = {f["name"] for f in info["fonts"]}
-    assert "BitstreamVeraSans-Bold" in names and "BitstreamVeraSans-Roman" in names
-    bold = next(f for f in info["fonts"] if f["name"] == "BitstreamVeraSans-Bold")
+    assert names == {"DejaVuSans", "DejaVuSans-Bold"}
+    bold = next(f for f in info["fonts"] if f["name"] == "DejaVuSans-Bold")
     assert bold["bold"] and bold["size_min"] == 14 and bold["size_max"] == 20
     assert info["quality"]["likely_scanned"] == [3]
     assert info["body_font_size"] == 10
+    assert info["language"] == info["detected_language"] == "en"
 
 
 def test_sentences(sample: pdfreq.Corpus) -> None:

@@ -1,187 +1,149 @@
-"""Rule-based sentence splitting: terminal punctuation, whitespace, then an uppercase letter."""
+"""Language-neutral, rule-based sentence splitting.
+
+A sentence ends at terminal punctuation followed by whitespace and a letter that is uppercase or
+belongs to a script without case, unless the word before the period is an abbreviation. Full-width
+and script-specific terminators (。！？।؟ and others) end a sentence on their own. Abbreviations
+come from a small multilingual list, from words the document itself writes with a period before
+lowercase text, and from ``TokenizerConfig.extra_abbreviations``.
+"""
 
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable
 
 import numpy as np
 
-ABBREVIATIONS: dict[str, frozenset[str]] = {
-    "en": frozenset(
-        [
-            "mr",
-            "mrs",
-            "ms",
-            "dr",
-            "prof",
-            "sr",
-            "jr",
-            "st",
-            "vs",
-            "fig",
-            "figs",
-            "eq",
-            "eqs",
-            "no",
-            "nos",
-            "vol",
-            "vols",
-            "pp",
-            "ch",
-            "chap",
-            "sec",
-            "secs",
-            "approx",
-            "dept",
-            "est",
-            "inc",
-            "ltd",
-            "co",
-            "corp",
-            "jan",
-            "feb",
-            "mar",
-            "apr",
-            "jun",
-            "jul",
-            "aug",
-            "sep",
-            "sept",
-            "oct",
-            "nov",
-            "dec",
-            "mt",
-            "ft",
-            "al",
-            "cf",
-            "ed",
-            "eds",
-            "rev",
-            "gen",
-            "gov",
-            "col",
-            "lt",
-            "sgt",
-            "capt",
-            "ref",
-            "refs",
-            "tab",
-            "app",
-            "op",
-            "cit",
-            "ibid",
-            "viz",
-            "resp",
-        ]
-    ),
-    "de": frozenset(
-        [
-            "bzw",
-            "ca",
-            "vgl",
-            "ggf",
-            "evtl",
-            "inkl",
-            "nr",
-            "bd",
-            "bde",
-            "hrsg",
-            "abb",
-            "tab",
-            "kap",
-            "dr",
-            "prof",
-            "str",
-            "jh",
-            "jhd",
-            "mio",
-            "mrd",
-            "sog",
-            "bspw",
-            "dt",
-            "engl",
-            "frz",
-            "gem",
-            "lt",
-            "mind",
-            "od",
-            "sek",
-            "urspr",
-            "zz",
-            "zzt",
-            "zt",
-            "abs",
-            "anm",
-            "aufl",
-            "bzgl",
-            "jan",
-            "feb",
-            "mär",
-            "apr",
-            "jun",
-            "jul",
-            "aug",
-            "sep",
-            "sept",
-            "okt",
-            "nov",
-            "dez",
-        ]
-    ),
-    "hr": frozenset(
-        [
-            "npr",
-            "tj",
-            "sl",
-            "br",
-            "god",
-            "st",
-            "str",
-            "sv",
-            "prof",
-            "dr",
-            "mr",
-            "sc",
-            "dipl",
-            "ing",
-            "tzv",
-            "oko",
-            "pril",
-            "tab",
-            "čl",
-            "stol",
-            "izd",
-            "ur",
-            "prev",
-            "mj",
-            "vol",
-            "gl",
-            "doc",
-            "sij",
-            "velj",
-            "ožu",
-            "tra",
-            "svi",
-            "lip",
-            "srp",
-            "kol",
-            "ruj",
-            "lis",
-            "stu",
-            "pro",
-        ]
-    ),
-}
-ORDINAL_LANGS = frozenset({"de", "hr", "bs", "sr", "sl", "cs", "sk", "pl", "hu", "da", "no", "fi"})
-
+COMMON_ABBREVIATIONS = frozenset(
+    [
+        "abb",
+        "abs",
+        "al",
+        "approx",
+        "bd",
+        "bzw",
+        "ca",
+        "capt",
+        "cf",
+        "ch",
+        "chap",
+        "cit",
+        "corp",
+        "dept",
+        "dipl",
+        "dott",
+        "dr",
+        "ed",
+        "eds",
+        "eq",
+        "eqs",
+        "esp",
+        "fig",
+        "figs",
+        "ggf",
+        "hrsg",
+        "ibid",
+        "inc",
+        "jr",
+        "lt",
+        "ltd",
+        "mgr",
+        "mlle",
+        "mme",
+        "mr",
+        "mrs",
+        "ms",
+        "mt",
+        "nr",
+        "npr",
+        "op",
+        "pp",
+        "prof",
+        "ref",
+        "refs",
+        "resp",
+        "rev",
+        "sec",
+        "secs",
+        "sig",
+        "sr",
+        "sra",
+        "sres",
+        "srta",
+        "st",
+        "str",
+        "tab",
+        "tel",
+        "tj",
+        "tzv",
+        "vgl",
+        "viz",
+        "vol",
+        "vols",
+        "vs",
+        "zb",
+    ]
+)
+ORDINAL_LANGUAGES = frozenset(
+    {
+        "de",
+        "da",
+        "no",
+        "nb",
+        "nn",
+        "fi",
+        "is",
+        "et",
+        "lv",
+        "lt",
+        "cs",
+        "sk",
+        "pl",
+        "hu",
+        "sl",
+        "hr",
+        "bs",
+        "sr",
+        "mk",
+        "tr",
+    }
+)
 _BOUNDARY = re.compile(r"[.!?…]+[\"'”’»)\]]*\s+[\"'“‘„«(\[¿¡]*")
+_TERMINATOR = re.compile(r"[。！？｡।॥؟۔።]+[\"'”’»)\]」』]*\s*")
+_PERIOD_WORD = re.compile(r"([^\W\d_]+)\.(\s+)(\S)?")
 
 
-def abbreviations_for(lang: str, extra: Iterable[str] = ()) -> frozenset[str]:
-    base = ABBREVIATIONS.get(lang.split("-")[0].lower(), frozenset())
-    extra_set = frozenset(e.casefold().rstrip(".") for e in extra)
-    return base | extra_set
+def _starts_sentence(ch: str) -> bool:
+    return ch.isupper() or (ch.isalpha() and not ch.islower())
+
+
+def learn_abbreviations(texts: Iterable[str], token_counts: Counter[str]) -> frozenset[str]:
+    """Words a document writes with a trailing period and then continues in lowercase or digits,
+    plus short words that always carry a period."""
+    with_period: Counter[str] = Counter()
+    continued: Counter[str] = Counter()
+    for text in texts:
+        for m in _PERIOD_WORD.finditer(text):
+            w = m.group(1).casefold()
+            with_period[w] += 1
+            nxt = m.group(3)
+            if nxt is not None and (nxt.islower() or nxt.isdigit()):
+                continued[w] += 1
+    out = set()
+    for w, n in with_period.items():
+        total = max(token_counts.get(w, 0), n)
+        if continued[w] and n >= 0.5 * total or len(w) <= 4 and n >= 3 and n == total:
+            out.add(w)
+    return frozenset(out)
+
+
+def abbreviations_for(extra: Iterable[str] = (), learned: Iterable[str] = ()) -> frozenset[str]:
+    return (
+        COMMON_ABBREVIATIONS
+        | frozenset(e.casefold().rstrip(".") for e in extra)
+        | frozenset(learned)
+    )
 
 
 def split_page(
@@ -197,10 +159,10 @@ def split_page(
     n = tok_start.size
     if n == 0:
         return np.zeros(0, dtype=np.int64)
-    ordinal = lang.split("-")[0].lower() in ORDINAL_LANGS
+    ordinal = lang.split("-")[0].lower() in ORDINAL_LANGUAGES
     for m in _BOUNDARY.finditer(text):
         nxt = m.end()
-        if nxt >= len(text) or not text[nxt].isupper():
+        if nxt >= len(text) or not _starts_sentence(text[nxt]):
             continue
         k = int(np.searchsorted(tok_start, nxt))
         if k >= n or tok_start[k] != nxt or k == 0:
@@ -219,7 +181,11 @@ def split_page(
                 if punct_start - j <= 2:
                     continue
         out.append(k)
-    return np.asarray(out, dtype=np.int64)
+    for m in _TERMINATOR.finditer(text):
+        k = int(np.searchsorted(tok_start, m.end()))
+        if 0 < k < n:
+            out.append(k)
+    return np.unique(np.asarray(out, dtype=np.int64))
 
 
 def custom_split(

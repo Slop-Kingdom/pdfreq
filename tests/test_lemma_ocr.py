@@ -11,15 +11,15 @@ from pdfreq import api, ocr
 
 
 def upper_lemmatizer(token: str, lang: str) -> str:
-    return {"words": "word", "counts": "count", "croatian": "croatia"}.get(token.casefold(), token)
+    return {"words": "word", "counts": "count", "accents": "accent"}.get(token.casefold(), token)
 
 
 def test_custom_lemmatizer(sample_pdf: Path) -> None:
     c = pdfreq.load(sample_pdf, lemmatizer=upper_lemmatizer, cache=False)
     lemmas = c.counts(level="lemma")
-    assert lemmas.get("word") == 4 and lemmas.get("words") == 0
-    assert lemmas.get("croatia") == 1
-    assert c.counts(level="norm").get("words") == 4
+    assert lemmas.get("word") == 2 and lemmas.get("words") == 0
+    assert lemmas.get("accent") == 1
+    assert c.counts(level="norm").get("words") == 2
 
 
 def test_custom_lemmatizer_in_pool(fixture_dir: Path) -> None:
@@ -29,14 +29,40 @@ def test_custom_lemmatizer_in_pool(fixture_dir: Path) -> None:
     assert a.counts(level="lemma").to_dict() == b.counts(level="lemma").to_dict()
 
 
+def _wrap(text: str, width: int = 80) -> list[str]:
+    lines: list[str] = []
+    cur = ""
+    for word in text.split():
+        if cur and len(cur) + 1 + len(word) > width:
+            lines.append(cur)
+            cur = word
+        else:
+            cur = f"{cur} {word}".strip()
+    return lines + ([cur] if cur else [])
+
+
 @pytest.mark.skipif(importlib.util.find_spec("simplemma") is None, reason="simplemma not installed")
-def test_simplemma(tmp_path: Path) -> None:
-    path = pdfs.make_plain(tmp_path / "hr.pdf", [["Djeca su gledala kuće.", "Häuser und Kinder."]])
-    hr = pdfreq.load(path, lemmatizer="simplemma", lang="hr", cache=False)
-    lemmas = hr.counts(level="lemma").to_dict()
-    assert lemmas.get("kuća") == 1
-    de = pdfreq.load(path, lemmatizer="simplemma", lang="de", cache=False)
-    assert de.counts(level="lemma").get("haus") == 1
+def test_simplemma_with_detected_language(tmp_path: Path) -> None:
+    from langsamples import SAMPLES
+
+    path = pdfs.make_plain(
+        tmp_path / "fr.pdf", [_wrap(SAMPLES["fr"]) + ["Les enfants regardaient les maisons."]]
+    )
+    auto = pdfreq.load(path, lemmatizer="simplemma", cache=False)
+    assert auto.languages == ["fr"]
+    lemmas = auto.counts(level="lemma").to_dict()
+    assert lemmas.get("maison") == 1 and lemmas.get("regarder") == 1
+    explicit = pdfreq.load(path, lemmatizer="simplemma", lang="es", cache=False)
+    assert explicit.languages == ["es"]
+
+
+@pytest.mark.skipif(importlib.util.find_spec("simplemma") is None, reason="simplemma not installed")
+def test_simplemma_undetermined_language_falls_back(tmp_path: Path) -> None:
+    path = pdfs.make_plain(tmp_path / "short.pdf", [["Two words."]])
+    c = pdfreq.load(path, lemmatizer="simplemma", cache=False)
+    assert c.languages == ["und"]
+    assert c.counts(level="lemma").to_dict() == c.counts().to_dict()
+    assert any("lemma" in w["message"] for w in c.doc_info(0)["quality"]["warnings"])
 
 
 def test_ocr_requires_explicit_request(sample_pdf: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -71,6 +97,8 @@ def test_ocr_reextracts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     assert done.counts().get("recognised") == 1
     assert done.doc_info(0)["ocr"] is True
     assert seen == {"lang": "en", "force": False}
+    pdfreq.load(scanned, cache=False, ocr=True, ocr_languages="fr+de")
+    assert seen["lang"] == "fr+de"
     pdfreq.load(scanned, cache=False, ocr="force")
     assert seen["force"] is True
 

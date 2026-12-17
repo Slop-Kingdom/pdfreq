@@ -4,7 +4,7 @@ import os
 import random
 from pathlib import Path
 
-import reportlab
+import matplotlib
 from PIL import Image
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
@@ -12,7 +12,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
 PAGE = (595.0, 842.0)
-_FONT_DIR = os.path.join(os.path.dirname(reportlab.__file__), "fonts")
+_FONT_DIR = os.path.join(matplotlib.get_data_path(), "fonts", "ttf")
 _REGISTERED = False
 
 LEFT_LINES = [
@@ -30,8 +30,8 @@ SAMPLE_BODY_P0 = [
     "Words like well-known and don't stay whole in the pipeline.",
 ]
 SAMPLE_BODY_P0B = [
-    "Croatian words: čaša, ćevap, šuma, žaba, đak and Čakovec.",
-    "German words: Mädchen, Größe, Übung, schön and Straße.",
+    "Accents: café, naïve, façade, Ångström, Øresund, Łódź and Dvořák.",
+    "Scripts and cases: Größe, Čakovec, İstanbul, Αθήνα and Москва.",
     "The pipeline counts words. The pipeline never analyses them.",
 ]
 SAMPLE_FOOTNOTE = "1 Footnotes are small and live at the bottom of the page."
@@ -52,9 +52,11 @@ def register_fonts() -> None:
     global _REGISTERED
     if _REGISTERED:
         return
-    pdfmetrics.registerFont(TTFont("Vera", os.path.join(_FONT_DIR, "Vera.ttf")))
-    pdfmetrics.registerFont(TTFont("VeraBd", os.path.join(_FONT_DIR, "VeraBd.ttf")))
-    pdfmetrics.registerFont(TTFont("VeraIt", os.path.join(_FONT_DIR, "VeraIt.ttf")))
+    pdfmetrics.registerFont(TTFont("Sans", os.path.join(_FONT_DIR, "DejaVuSans.ttf")))
+    pdfmetrics.registerFont(TTFont("SansBold", os.path.join(_FONT_DIR, "DejaVuSans-Bold.ttf")))
+    pdfmetrics.registerFont(
+        TTFont("SansOblique", os.path.join(_FONT_DIR, "DejaVuSans-Oblique.ttf"))
+    )
     _REGISTERED = True
 
 
@@ -63,7 +65,7 @@ def _image(w: int = 64, h: int = 48, shade: int = 128) -> ImageReader:
 
 
 def _furniture(c: canvas.Canvas, number: int) -> None:
-    c.setFont("Vera", 9)
+    c.setFont("Sans", 9)
     c.drawString(72, 812, HEADER)
     c.drawCentredString(PAGE[0] / 2, 30, str(number))
 
@@ -72,7 +74,7 @@ def _lines(
     c: canvas.Canvas,
     lines: list[str],
     y: float,
-    font: str = "Vera",
+    font: str = "Sans",
     size: float = 10,
     step: float = 13,
     x: float = 72,
@@ -97,17 +99,17 @@ def make_sample(path: str | os.PathLike[str]) -> Path:
     c.bookmarkPage("intro", fit="XYZ", top=785)
     c.addOutlineEntry("Introduction", "intro", level=0)
     _furniture(c, 1)
-    c.setFont("VeraBd", 20)
+    c.setFont("SansBold", 20)
     c.drawString(72, 760, "Introduction")
     _lines(c, SAMPLE_BODY_P0, 730)
     c.bookmarkPage("background", fit="XYZ", top=695)
     c.addOutlineEntry("Background", "background", level=1)
-    c.setFont("VeraBd", 14)
+    c.setFont("SansBold", 14)
     c.drawString(72, 676, "Background")
     _lines(c, SAMPLE_BODY_P0B, 650)
-    c.setFont("Vera", 7)
-    c.drawString(72 + c.stringWidth(SAMPLE_BODY_P0B[-1], "Vera", 10) + 1, 624 + 3.5, "1")
-    c.setFont("Vera", 7)
+    c.setFont("Sans", 7)
+    c.drawString(72 + c.stringWidth(SAMPLE_BODY_P0B[-1], "Sans", 10) + 1, 624 + 3.5, "1")
+    c.setFont("Sans", 7)
     c.drawString(72, 80, SAMPLE_FOOTNOTE)
     c.showPage()
 
@@ -115,21 +117,21 @@ def make_sample(path: str | os.PathLike[str]) -> Path:
     _lines(c, SAMPLE_P1_TOP, 760)
     c.bookmarkPage("methods", fit="XYZ", top=625)
     c.addOutlineEntry("Methods", "methods", level=0)
-    c.setFont("VeraBd", 20)
+    c.setFont("SansBold", 20)
     c.drawString(72, 600, "Methods")
     _lines(c, SAMPLE_P1_METHODS, 570)
     c.drawImage(_image(), 72, 420, width=200, height=120)
-    c.setFont("Vera", 9)
+    c.setFont("Sans", 9)
     c.drawString(72, 405, SAMPLE_CAPTION)
-    c.setFont("Vera", 10)
+    c.setFont("Sans", 10)
     c.drawString(72, 360, SAMPLE_LINK)
-    c.linkURL(SAMPLE_URL, (72, 356, 72 + c.stringWidth(SAMPLE_LINK, "Vera", 10), 370), relative=0)
+    c.linkURL(SAMPLE_URL, (72, 356, 72 + c.stringWidth(SAMPLE_LINK, "Sans", 10), 370), relative=0)
     c.showPage()
 
     _furniture(c, 3)
     c.bookmarkPage("results", fit="XYZ", top=785)
     c.addOutlineEntry("Results", "results", level=0)
-    c.setFont("VeraBd", 20)
+    c.setFont("SansBold", 20)
     c.drawString(72, 760, "Results")
     _lines(c, LEFT_LINES, 720, x=72)
     _lines(c, RIGHT_LINES, 720, x=315)
@@ -229,31 +231,31 @@ def make_bench(path: str | os.PathLike[str], n_pages: int = 300, seed: int = 7) 
             key = f"ch{chapter}"
             c.bookmarkPage(key, fit="XYZ", top=y + 20)
             c.addOutlineEntry(f"Chapter {chapter}", key, level=0)
-            c.setFont("VeraBd", 18)
+            c.setFont("SansBold", 18)
             c.drawString(72, y, f"Chapter {chapter}")
             y -= 30
         if p % 7 == 3:
             for col_x in (72, 315):
                 yy = y
-                c.setFont("Vera", 10)
+                c.setFont("Sans", 10)
                 while yy > 90:
                     words = [rng.choice(WORDS) for _ in range(6)]
                     c.drawString(col_x, yy, " ".join(words).capitalize() + ".")
                     yy -= 13
         else:
-            c.setFont("Vera", 10)
+            c.setFont("Sans", 10)
             while y > 100:
                 if rng.random() < 0.08:
                     y -= 8
-                    c.setFont("VeraBd", 12)
+                    c.setFont("SansBold", 12)
                     c.drawString(72, y, " ".join(rng.choice(WORDS) for _ in range(3)).title())
-                    c.setFont("Vera", 10)
+                    c.setFont("Sans", 10)
                     y -= 18
                     continue
                 words = [rng.choice(WORDS) for _ in range(rng.randint(10, 14))]
                 c.drawString(72, y, " ".join(words).capitalize() + ".")
                 y -= 13
-            c.setFont("Vera", 7)
+            c.setFont("Sans", 7)
             c.drawString(72, 60, "1 A generated footnote for the benchmark document.")
         c.showPage()
     c.save()

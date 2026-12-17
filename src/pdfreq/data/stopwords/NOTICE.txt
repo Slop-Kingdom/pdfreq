@@ -1,4 +1,4 @@
-The stopword lists in this directory (en.txt, de.txt, hr.txt) come from stopwords-iso
+The stopword lists in stopwords-iso.json (58 languages) come from stopwords-iso
 (https://github.com/stopwords-iso/stopwords-iso), NFKC-normalized, casefolded and sorted.
 
 The MIT License (MIT)

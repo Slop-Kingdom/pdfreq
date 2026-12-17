@@ -11,15 +11,69 @@ import tempfile
 from pdfreq._compat import require
 
 TESSERACT_LANGS = {
-    "en": "eng",
-    "de": "deu",
-    "hr": "hrv",
-    "fr": "fra",
-    "es": "spa",
-    "it": "ita",
-    "sl": "slv",
-    "sr": "srp",
+    "af": "afr",
+    "ar": "ara",
+    "bg": "bul",
+    "bn": "ben",
+    "br": "bre",
     "bs": "bos",
+    "ca": "cat",
+    "cs": "ces",
+    "cy": "cym",
+    "da": "dan",
+    "de": "deu",
+    "el": "ell",
+    "en": "eng",
+    "eo": "epo",
+    "es": "spa",
+    "et": "est",
+    "eu": "eus",
+    "fa": "fas",
+    "fi": "fin",
+    "fr": "fra",
+    "ga": "gle",
+    "gl": "glg",
+    "gu": "guj",
+    "he": "heb",
+    "hi": "hin",
+    "hr": "hrv",
+    "hu": "hun",
+    "hy": "hye",
+    "id": "ind",
+    "is": "isl",
+    "it": "ita",
+    "ja": "jpn",
+    "ka": "kat",
+    "ko": "kor",
+    "ku": "kmr",
+    "la": "lat",
+    "lt": "lit",
+    "lv": "lav",
+    "mk": "mkd",
+    "mr": "mar",
+    "ms": "msa",
+    "mt": "mlt",
+    "nl": "nld",
+    "no": "nor",
+    "pl": "pol",
+    "pt": "por",
+    "ro": "ron",
+    "ru": "rus",
+    "sk": "slk",
+    "sl": "slv",
+    "sq": "sqi",
+    "sr": "srp",
+    "sv": "swe",
+    "sw": "swa",
+    "ta": "tam",
+    "th": "tha",
+    "tl": "tgl",
+    "tr": "tur",
+    "uk": "ukr",
+    "ur": "urd",
+    "vi": "vie",
+    "yo": "yor",
+    "zh": "chi_sim",
 }
 
 
@@ -54,8 +108,10 @@ def run_ocrmypdf(
             "pdf",
             "--quiet",
         ]
-        if lang:
-            code = TESSERACT_LANGS.get(lang.split("-")[0].lower(), lang)
+        if lang and lang not in ("auto", "und"):
+            code = "+".join(
+                TESSERACT_LANGS.get(part.split("-")[0].lower(), part) for part in lang.split("+")
+            )
             cmd += ["--language", code]
         cmd += [src, dst]
         proc = subprocess.run(cmd, capture_output=True, timeout=timeout, check=False)

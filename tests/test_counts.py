@@ -23,6 +23,9 @@ def test_exact_counts(sample: pdfreq.Corpus) -> None:
         "here": 17,
         "čakovec": 1,
         "grösse": 1,
+        "łódź": 1,
+        "αθήνα": 1,
+        "москва": 1,
         "pdfreq": 0,
         "report": 0,
         "footnotes": 1,
@@ -31,7 +34,7 @@ def test_exact_counts(sample: pdfreq.Corpus) -> None:
     }
     for term, n in expected.items():
         assert c.get(term) == n, term
-    assert c.total() == 205
+    assert c.total() == 206
     assert sample.counts(level="surface").get("The") == 3
     assert sample.counts(level="surface").get("the") == 7
 
@@ -105,12 +108,13 @@ def test_min_count_and_stopwords(sample: pdfreq.Corpus) -> None:
     c = sample.counts(min_count=8)
     assert set(c.to_dict()) == {"here", "ends", "line", "column", "the", "left", "right"}
     assert c.shape[1] == len(sample.vocab("norm"))
-    hr = sample.counts(stopwords="hr")
-    assert hr.get("and") == 5 and hr.get("i") == 0
+    fr = sample.counts(stopwords="fr")
+    assert fr.get("and") == 6 and fr.get("a") == 0
+    assert sample.counts(stopwords="auto").to_dict() == sample.counts(stopwords="en").to_dict()
     custom = sample.counts(stopwords={"Left", "RIGHT"})
     assert custom.get("left") == 0 and custom.get("right") == 0
-    both = sample.counts(stopwords=["en", "de"])
-    assert both.get("the") == 0 and both.get("und") == 0
+    both = sample.counts(stopwords=["en", "fr"])
+    assert both.get("the") == 0 and both.get("a") == 0
 
 
 def test_relative_and_per_million(multi: pdfreq.Corpus) -> None:

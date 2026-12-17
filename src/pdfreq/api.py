@@ -38,7 +38,7 @@ def process_job(job: Job, cfg: ExtractConfig, cache_root: str | None) -> DocData
         if force or _needs_ocr(doc):
             from pdfreq.ocr import run_ocrmypdf
 
-            ocred = run_ocrmypdf(data, cfg.tokenizer.lang, force=force)
+            ocred = run_ocrmypdf(data, cfg.ocr_languages or cfg.tokenizer.lang, force=force)
             doc = extract_document(ocred, job.name, job.path, digest, cfg, job.pages)
             doc = replace_meta(doc, ocr=True)
     if root is not None and key is not None:
@@ -55,6 +55,7 @@ def build_config(
     lemmatizer: Any = None,
     ocr: bool | str = False,
     password: str | None = None,
+    ocr_languages: str | None = None,
     **tokenizer_options: Any,
 ) -> ExtractConfig:
     if isinstance(tokenizer, TokenizerConfig):
@@ -88,7 +89,14 @@ def build_config(
         raise TypeError("layout must be a LayoutConfig, a dict of its fields, or None")
     if ocr not in (False, True, "force"):
         raise ValueError("ocr must be False, True or 'force'")
-    return ExtractConfig(tokenizer=tcfg, layout=lcfg, sections=sections, ocr=ocr, password=password)
+    return ExtractConfig(
+        tokenizer=tcfg,
+        layout=lcfg,
+        sections=sections,
+        ocr=ocr,
+        ocr_languages=ocr_languages,
+        password=password,
+    )
 
 
 def load(
@@ -102,6 +110,7 @@ def load(
     lemmatizer: Any = None,
     cache: bool | str | os.PathLike[str] = True,
     ocr: bool | str = False,
+    ocr_languages: str | None = None,
     password: str | None = None,
     **tokenizer_options: Any,
 ) -> Corpus:
@@ -113,12 +122,22 @@ def load(
     ``sections``: ``"auto"`` (outline, else headings), ``"outline"``, ``"headings"``, ``"none"``,
     a list of ``(title, page[, y[, depth]])`` entries (0-based pages), or a callable.
     ``workers``: number of processes; PDFium is not thread-safe so parallelism is process based.
+    ``lang``: ISO 639-1 code, or ``"auto"`` (default) to detect each document's language.
     ``cache``: True (user cache dir), False, or a directory. ``ocr``: False, True (pages without a
-    text layer, via ocrmypdf) or ``"force"``. Extra keyword arguments set
+    text layer, via ocrmypdf) or ``"force"``; ``ocr_languages`` picks Tesseract languages such as
+    ``"en+fr"`` (default: ``lang`` when set, else Tesseract's default). Extra keyword arguments set
     :class:`TokenizerConfig` fields, e.g. ``keep_numbers=True``.
     """
     cfg = build_config(
-        sections, tokenizer, layout, lang, lemmatizer, ocr, password, **tokenizer_options
+        sections,
+        tokenizer,
+        layout,
+        lang,
+        lemmatizer,
+        ocr,
+        password,
+        ocr_languages,
+        **tokenizer_options,
     )
     jobs = expand_sources(sources)
     root = _cache.resolve_cache_dir(cache)

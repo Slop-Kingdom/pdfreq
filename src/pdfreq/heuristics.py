@@ -6,6 +6,7 @@ import math
 import re
 from dataclasses import dataclass
 from enum import IntEnum
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -53,6 +54,7 @@ class LayoutConfig:
     """Thresholds for geometry reconstruction and role detection.
 
     Ratios ending in ``_ratio`` are relative to the local font size (em) unless noted.
+    ``caption_words`` replaces the built-in multilingual list of caption labels when non-empty.
     """
 
     baseline_tolerance: float = 0.5
@@ -84,18 +86,127 @@ class LayoutConfig:
     footnote_region: float = 0.35
     caption_max_lines: int = 4
     caption_image_distance: float = 48.0
+    caption_words: tuple[str, ...] = ()
     quality_min_chars: int = 50
     image_max_depth: int = 2
 
 
+CAPTION_WORDS: tuple[str, ...] = (
+    "figure",
+    "fig",
+    "figura",
+    "figuur",
+    "figur",
+    "figurë",
+    "fig.",
+    "kuva",
+    "kuvio",
+    "rysunek",
+    "rys",
+    "obrázek",
+    "obrázok",
+    "obr",
+    "slika",
+    "sl",
+    "abbildung",
+    "abb",
+    "bild",
+    "ábra",
+    "attēls",
+    "joonis",
+    "paveikslas",
+    "pav",
+    "şekil",
+    "resim",
+    "εικόνα",
+    "σχήμα",
+    "рисунок",
+    "рис",
+    "малюнок",
+    "слика",
+    "фигура",
+    "gambar",
+    "rajah",
+    "hình",
+    "איור",
+    "شكل",
+    "तस्वीर",
+    "चित्र",
+    "图",
+    "圖",
+    "図",
+    "그림",
+    "illustration",
+    "table",
+    "tab",
+    "tabelle",
+    "tabella",
+    "tabla",
+    "tabel",
+    "tabela",
+    "tabell",
+    "tableau",
+    "tablica",
+    "tabulka",
+    "tabuľka",
+    "táblázat",
+    "taulukko",
+    "tabula",
+    "lentelė",
+    "cuadro",
+    "quadro",
+    "tablo",
+    "πίνακας",
+    "таблица",
+    "табл",
+    "таблиця",
+    "табела",
+    "jadual",
+    "bảng",
+    "טבלה",
+    "جدول",
+    "तालिका",
+    "表",
+    "표",
+    "chart",
+    "graph",
+    "grafik",
+    "graf",
+    "gráfico",
+    "grafico",
+    "grafiek",
+    "grafikon",
+    "diagram",
+    "diagramm",
+    "schema",
+    "scheme",
+    "esquema",
+    "plate",
+    "exhibit",
+    "listing",
+    "algorithm",
+    "map",
+    "karte",
+    "mapa",
+)
 PAGE_NUMBER_RE = re.compile(
-    r"^[\s\-–—\[\(|]*(?:(?:page|p\.|seite|s\.|stranica|str\.)\s*)?"
-    r"(?:#|[ivxlcdm]{1,7})(?:\s*(?:of|von|od|/|\|)\s*#)?[\s\-–—\]\)|]*$"
+    r"^[\s\-–—\[\(|]*(?:[^\W\d_]{1,12}\.?\s*)?(?:#|[ivxlcdm]{1,7})"
+    r"(?:\s*(?:[^\W\d_]{1,5}|/|\|)\s*#)?[\s\-–—\]\)|]*$"
 )
-CAPTION_RE = re.compile(
-    r"^\s*(?:figure|fig\.|table|tab\.|slika|sl\.|tablica|abbildung|abb\.|tabelle)\s*[0-9IVXivx]+",
-    re.IGNORECASE,
-)
+_GENERIC_CAPTION_RE = re.compile(r"^\s*[^\W\d_]{1,15}\.?\s*\d+(?:[.\-–]\d+)*\s*[:.–—|]")
+
+
+@lru_cache(maxsize=8)
+def caption_pattern(words: tuple[str, ...]) -> re.Pattern[str]:
+    alternatives = "|".join(
+        sorted((re.escape(w.rstrip(".")) for w in words if w.strip()), key=len, reverse=True)
+    )
+    return re.compile(
+        rf"^\s*(?:{alternatives})\.?\s*(?:\d+(?:[.\-–]\d+)*|[IVXLCivxlc]+)(?![^\W\d_])",
+        re.IGNORECASE,
+    )
+
+
 _NUMBERING_RE = re.compile(r"^\s*(?:[0-9]+(?:\.[0-9]+)*\.?|[ivxlcdm]+\.|[a-z]\))\s+", re.IGNORECASE)
 _WS_RE = re.compile(r"\s+")
 _DIGITS_RE = re.compile(r"\d+")
@@ -179,6 +290,7 @@ def assign_roles(
             role[i] = Role.HEADER_FOOTER
 
     outline_keys = {title_key(t) for t in outline_titles if t.strip()}
+    captions = caption_pattern(tuple(cfg.caption_words) or CAPTION_WORDS)
     para_ids = lines.para
     starts = np.flatnonzero(np.r_[True, para_ids[1:] != para_ids[:-1]])
     ends = np.r_[starts[1:], n]
@@ -221,11 +333,12 @@ def assign_roles(
             continue
         s, e = int(starts[k]), int(ends[k])
         first_text = lines.text[s]
-        if CAPTION_RE.match(first_text):
+        named = bool(captions.match(first_text))
+        if named or _GENERIC_CAPTION_RE.match(first_text):
             page = int(first_page[k])
             idx = np.arange(s, e)
             near = _near_image(lines, idx, images[page] if page < len(images) else [], cfg)
-            if near or nlines[k] <= cfg.caption_max_lines:
+            if near or (named and nlines[k] <= cfg.caption_max_lines):
                 role[s:e] = Role.CAPTION
                 continue
         if is_footnote[k]:

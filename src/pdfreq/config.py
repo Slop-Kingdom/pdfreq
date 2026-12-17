@@ -23,6 +23,7 @@ class TokenizerConfig:
 
     ``tokenizer`` replaces the built-in word regex. It receives a page's reading-order text and
     returns ``(start, end)`` character spans, so layout mapping keeps working.
+    ``lang`` is an ISO 639-1 code or ``"auto"`` to detect each document's language.
     ``lemmatizer`` is a callable ``(token, lang) -> lemma`` or ``"simplemma"``.
     ``sentence_splitter`` is a callable ``(paragraph_text, lang) -> sentence start offsets``.
     """
@@ -34,7 +35,7 @@ class TokenizerConfig:
     keep_numbers: bool = False
     min_length: int = 1
     count_header_footer: bool = False
-    lang: str = "en"
+    lang: str = "auto"
     tokenizer: TokenizerFn | None = None
     lemmatizer: LemmatizerFn | str | None = None
     lemma_casefold: bool = True
@@ -48,6 +49,7 @@ class ExtractConfig:
     layout: LayoutConfig = field(default_factory=LayoutConfig)
     sections: Any = "auto"
     ocr: bool | str = False
+    ocr_languages: str | None = None
     password: str | None = None
 
 

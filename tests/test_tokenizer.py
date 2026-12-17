@@ -57,7 +57,7 @@ def _spans(text: str):
 def test_custom_tokenizer_keeps_layout(sample_pdf) -> None:
     c = pdfreq.load(sample_pdf, tokenizer=_spans, cache=False)
     words = c.tokens().text("surface")
-    assert "words:" in words.tolist() and "pipeline." in words.tolist()
+    assert "Accents:" in words.tolist() and "pipeline." in words.tolist()
     t = c.tokens()
     assert np.all(t.x1 >= t.x0) and np.all(t.font_size > 0)
 
@@ -65,11 +65,11 @@ def test_custom_tokenizer_keeps_layout(sample_pdf) -> None:
 def test_sentence_splitter_rules() -> None:
     text = "Dr. Smith met J. Doe. Then they left! Next one? Yes."
     starts, ends, words = tokenize_text(text, TokenizerConfig())
-    out = split_page(text, starts, ends, words, "en", abbreviations_for("en"))
+    out = split_page(text, starts, ends, words, "en", abbreviations_for())
     assert [words[i] for i in out] == ["Then", "Next", "Yes"]
     de = "Am 3. Oktober kam er. Im Jahr 2020. Danach z. B. Regen."
-    s, e, w = tokenize_text(de, TokenizerConfig(lang="de"))
-    out = split_page(de, s, e, w, "de", abbreviations_for("de"))
+    s, e, w = tokenize_text(de, TokenizerConfig())
+    out = split_page(de, s, e, w, "de", abbreviations_for())
     assert [w[i] for i in out] == ["Im", "Danach"]
 
 

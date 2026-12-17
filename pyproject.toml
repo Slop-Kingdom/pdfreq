@@ -38,7 +38,7 @@ arrow = ["pyarrow>=12"]
 lemma = ["simplemma>=1.0"]
 ocr = ["ocrmypdf>=15"]
 all = ["pdfreq[scipy,torch,pandas,polars,arrow,lemma,ocr]"]
-test = ["pytest>=7", "reportlab>=4"]
+test = ["pytest>=7", "reportlab>=4", "matplotlib>=3.5"]
 dev = ["pdfreq[test]", "ruff>=0.16,<0.17", "mypy>=1.8"]
 
 [project.urls]

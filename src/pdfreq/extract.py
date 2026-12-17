@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -10,10 +11,12 @@ import pypdfium2 as pdfium
 from pdfreq import _pdfium
 from pdfreq.config import ExtractConfig, TokenizerConfig
 from pdfreq.heuristics import LayoutConfig, LineView, Role, assign_roles
+from pdfreq.language import UNDETERMINED
+from pdfreq.language import detect as detect_language
 from pdfreq.layout import PageLayout, layout_page
 from pdfreq.lemma import resolve_lemmatizer
 from pdfreq.sections import DocumentView, LineTable, build_sections
-from pdfreq.sentences import abbreviations_for, custom_split, split_page
+from pdfreq.sentences import abbreviations_for, custom_split, learn_abbreviations, split_page
 from pdfreq.sources import resolve_pages
 from pdfreq.tokenize import token_boxes, tokenize_text
 
@@ -171,8 +174,8 @@ def _page_tokens(
 
 
 def _derive_forms(
-    terms: list[str], tcfg: TokenizerConfig
-) -> tuple[np.ndarray, list[str], np.ndarray, list[str]]:
+    terms: list[str], tcfg: TokenizerConfig, language: str, explicit: bool
+) -> tuple[np.ndarray, list[str], np.ndarray, list[str], str | None]:
     norm_vocab: dict[str, int] = {}
     norm_terms: list[str] = []
     norm_map = np.empty(len(terms), dtype=np.int32)
@@ -186,7 +189,15 @@ def _derive_forms(
         norm_map[i] = v
     lemmatizer = resolve_lemmatizer(tcfg.lemmatizer)
     if lemmatizer is None:
-        return norm_map, norm_terms, norm_map.copy(), list(norm_terms)
+        return norm_map, norm_terms, norm_map.copy(), list(norm_terms), None
+    if language == UNDETERMINED and not explicit and isinstance(tcfg.lemmatizer, str):
+        return (
+            norm_map,
+            norm_terms,
+            norm_map.copy(),
+            list(norm_terms),
+            "language could not be detected, lemmas equal norms; pass lang= to lemmatize",
+        )
     lemma_vocab: dict[str, int] = {}
     lemma_terms: list[str] = []
     lemma_map = np.empty(len(terms), dtype=np.int32)
@@ -194,7 +205,7 @@ def _derive_forms(
     first_error: Exception | None = None
     for i, t in enumerate(terms):
         try:
-            lem = lemmatizer(t, tcfg.lang) or t
+            lem = lemmatizer(t, language) or t
         except Exception as exc:
             failures += 1
             first_error = first_error or exc
@@ -208,8 +219,16 @@ def _derive_forms(
             lemma_terms.append(lem)
         lemma_map[i] = v
     if terms and failures == len(terms) and first_error is not None:
-        raise first_error
-    return norm_map, norm_terms, lemma_map, lemma_terms
+        if explicit or not isinstance(tcfg.lemmatizer, str):
+            raise first_error
+        return (
+            norm_map,
+            norm_terms,
+            norm_map.copy(),
+            list(norm_terms),
+            f"lemmatizer does not support detected language {language!r}: {first_error}",
+        )
+    return norm_map, norm_terms, lemma_map, lemma_terms, None
 
 
 def _concat(parts: list[dict[str, np.ndarray]], keys: tuple[str, ...]) -> dict[str, np.ndarray]:
@@ -263,7 +282,7 @@ def _extract(
     tok_offset = 0
     para_offset = 0
     line_offset = 0
-    abbreviations = abbreviations_for(tcfg.lang, tcfg.extra_abbreviations)
+    pending_sentences: list[tuple[Any, ...]] = []
     for pos, pno in enumerate(page_numbers):
         page = pdf[pno]
         try:
@@ -358,25 +377,20 @@ def _extract(
             lay.text[s:e] for s, e in zip(lay.line_char_start.tolist(), lay.line_char_end.tolist())
         )
         if ntok:
-            if tcfg.sentence_splitter is not None:
-                para_ids = lay.line_para
-                pstart = np.searchsorted(para_ids, np.arange(lay.n_paragraphs), side="left")
-                pend = np.searchsorted(para_ids, np.arange(lay.n_paragraphs), side="right")
-                cs = lay.line_char_start[np.minimum(pstart, lay.n_lines - 1)]
-                ce = lay.line_char_end[np.maximum(pend - 1, 0)]
-                local = custom_split(
-                    tcfg.sentence_splitter, lay.text, cs, ce, toks["char_start"], tcfg.lang
-                )
-            else:
-                local = split_page(
+            para_ids = lay.line_para
+            pstart = np.searchsorted(para_ids, np.arange(lay.n_paragraphs), side="left")
+            pend = np.searchsorted(para_ids, np.arange(lay.n_paragraphs), side="right")
+            pending_sentences.append(
+                (
                     lay.text,
                     toks["char_start"],
                     toks["char_end"],
                     surfaces,
-                    tcfg.lang,
-                    abbreviations,
+                    lay.line_char_start[np.minimum(pstart, lay.n_lines - 1)],
+                    lay.line_char_end[np.maximum(pend - 1, 0)],
+                    tok_offset,
                 )
-            sentence_parts.append(local + tok_offset)
+            )
         token_parts.append(toks)
         page_text.append(lay.text)
         image_boxes.append(boxes)
@@ -434,6 +448,24 @@ def _extract(
     )
     lines["role"] = role
     ntok = tokens["surface"].shape[0]
+    surface_counts = (
+        np.bincount(tokens["surface"], minlength=len(surface_terms))
+        if ntok
+        else np.zeros(0, dtype=np.int64)
+    )
+    folded: Counter[str] = Counter()
+    for term, c in zip(surface_terms, surface_counts.tolist()):
+        folded[term.casefold()] += int(c)
+    detected, confidence = detect_language(folded)
+    language = detected if tcfg.lang in (None, "", "auto") else str(tcfg.lang)
+    learned = learn_abbreviations(page_text, folded)
+    abbreviations = abbreviations_for(tcfg.extra_abbreviations, learned)
+    for text, cstart, cend, surfaces, pcs, pce, offset in pending_sentences:
+        if tcfg.sentence_splitter is not None:
+            local = custom_split(tcfg.sentence_splitter, text, pcs, pce, cstart, language)
+        else:
+            local = split_page(text, cstart, cend, surfaces, language, abbreviations)
+        sentence_parts.append(local + offset)
     tok_role = role[tokens["line"]] if ntok else np.zeros(0, dtype=np.uint8)
     para_of_tok = lines["para"][tokens["line"]] if ntok else np.zeros(0, dtype=np.int32)
     breaks = []
@@ -448,7 +480,11 @@ def _extract(
         else np.zeros(0, dtype=np.int64)
     )
     sentence_starts = sentence_starts[sentence_starts < max(ntok, 1)] if ntok else sentence_starts
-    norm_map, norm_terms, lemma_map, lemma_terms = _derive_forms(surface_terms, tcfg)
+    norm_map, norm_terms, lemma_map, lemma_terms, lemma_note = _derive_forms(
+        surface_terms, tcfg, language, explicit=tcfg.lang not in (None, "", "auto")
+    )
+    if lemma_note:
+        warnings.append({"page": -1, "message": lemma_note})
     if ntok:
         tokens["norm"] = norm_map[tokens["surface"]]
         tokens["lemma"] = lemma_map[tokens["surface"]]
@@ -517,6 +553,9 @@ def _extract(
         "page_count": total_pages,
         "pdf_version": version,
         "body_font_size": body_size,
+        "language": language,
+        "detected_language": detected,
+        "language_confidence": confidence,
         "ocr": False,
     }
     return DocData(

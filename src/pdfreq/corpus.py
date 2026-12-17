@@ -147,8 +147,16 @@ class Tokens:
 @dataclass
 class _Query:
     atom_mask: np.ndarray
-    col_mask: np.ndarray | None
+    col_table: np.ndarray | None
+    atom_row: np.ndarray | None
     min_count: int | None
+
+    def keep_columns(self, atoms: np.ndarray, ids: np.ndarray) -> np.ndarray | None:
+        if self.col_table is None:
+            return None
+        if self.atom_row is None:
+            return self.col_table[0][ids]
+        return self.col_table[self.atom_row[atoms], ids]
 
 
 class Corpus:
@@ -641,11 +649,8 @@ class Corpus:
         idx = [self.doc_index(d) for d in items]
         return np.isin(self._atom_attr("doc"), idx)
 
-    def _stop_mask(self, level: str, stopwords: Any) -> np.ndarray | None:
-        words = _stopwords.resolve(stopwords)
-        if words is None:
-            return None
-        key = ("stop", level, hash(words))
+    def _keep_terms(self, level: str, words: frozenset[str]) -> np.ndarray:
+        key = ("stop", level, hash(words), len(words))
         if key not in self._cache:
             terms = self._vocabs[level].terms
             if level == "surface":
@@ -656,6 +661,29 @@ class Corpus:
                 flags = np.fromiter((t in words for t in terms), dtype=bool, count=len(terms))
             self._cache[key] = ~flags
         return self._cache[key]
+
+    @property
+    def languages(self) -> list[str]:
+        """Language of each document: the configured one, or the detected one with ``lang="auto"``."""
+        return [str(d["meta"].get("language", "und")) for d in self._docs]
+
+    def _stop_mask(self, level: str, stopwords: Any) -> tuple[np.ndarray | None, np.ndarray | None]:
+        if isinstance(stopwords, str) and stopwords.strip().lower() == _stopwords.AUTO:
+            langs = self.languages
+            uniq = sorted(set(langs))
+            rows = []
+            for lang in uniq:
+                words = _stopwords.get(lang) if _stopwords.has(lang) else frozenset()
+                rows.append(self._keep_terms(level, words))
+            if not rows:
+                return None, None
+            table = np.stack(rows)
+            doc_row = np.asarray([uniq.index(lang) for lang in langs], dtype=np.int64)
+            return table, doc_row[self._atom_attr("doc").astype(np.int64)]
+        resolved = _stopwords.resolve(stopwords)
+        if resolved is None:
+            return None, None
+        return self._keep_terms(level, resolved)[None, :], None
 
     def _query(
         self,
@@ -672,12 +700,17 @@ class Corpus:
         for extra in (self._page_mask(pages), self._section_mask(sections), self._doc_mask(docs)):
             if extra is not None:
                 mask = mask & extra
-        return _Query(mask, self._stop_mask(level, stopwords), min_count)
+        table, atom_row = self._stop_mask(level, stopwords)
+        return _Query(mask, table, atom_row, min_count)
 
     def _token_mask(self, level: str, q: _Query) -> np.ndarray:
-        mask = q.atom_mask[self._atom_of_token()] if self.n_tokens else np.zeros(0, dtype=bool)
-        if q.col_mask is not None:
-            mask = mask & q.col_mask[self._tok[f"{level}_id"]]
+        if not self.n_tokens:
+            return np.zeros(0, dtype=bool)
+        atoms = self._atom_of_token()
+        mask = q.atom_mask[atoms]
+        cols = q.keep_columns(atoms, self._tok[f"{level}_id"])
+        if cols is not None:
+            mask = mask & cols
         return mask
 
     def counts(
@@ -708,8 +741,9 @@ class Corpus:
         base = self._base(level)
         rows = base.row_ids()
         keep = q.atom_mask[rows] if rows.size else np.zeros(0, dtype=bool)
-        if q.col_mask is not None:
-            keep &= q.col_mask[base.indices]
+        cols = q.keep_columns(rows, base.indices) if rows.size else None
+        if cols is not None:
+            keep &= cols
         group, n_groups = self._group_of_atom(by, depth if by == "section" else None)
         if by == "section" and depth is not None:
             keep &= group[rows] >= 0
@@ -1220,6 +1254,9 @@ class Corpus:
             "outline_flat": list(meta.get("outline", [])),
             "fonts": fonts,
             "body_font_size": meta.get("body_font_size"),
+            "language": meta.get("language", "und"),
+            "detected_language": meta.get("detected_language", "und"),
+            "language_confidence": meta.get("language_confidence", 0.0),
             "images_per_page": dict(zip(page_numbers, [int(x) for x in pages["images"].tolist()])),
             "annotations_per_page": dict(
                 zip(page_numbers, [int(x) for x in pages["annotations"].tolist()])

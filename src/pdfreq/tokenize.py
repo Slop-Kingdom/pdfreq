@@ -1,31 +1,82 @@
 from __future__ import annotations
 
 import re
+import sys
+import unicodedata
 from functools import lru_cache
 
 import numpy as np
 
 from pdfreq.config import TokenizerConfig
 
-_LETTERS = r"[^\W\d_]+"
+_HAN = "\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f"
+_KANA = "\u3040-\u30ff\u31f0-\u31ff"
 _NUMBER = r"\d+(?:[.,:]\d+)*"
+_EXCLUDED = (
+    (0x3040, 0x30FF),
+    (0x31F0, 0x31FF),
+    (0x3400, 0x4DBF),
+    (0x4E00, 0x9FFF),
+    (0xF900, 0xFAFF),
+    (0x20000, 0x2FA1F),
+)
+
+
+def _esc(cp: int) -> str:
+    return f"\\U{cp:08x}" if cp > 0xFFFF else f"\\u{cp:04x}"
+
+
+def _to_class(flags: list[bool]) -> str:
+    parts = []
+    start: int | None = None
+    for cp, ok in enumerate(flags):
+        if ok:
+            if start is None:
+                start = cp
+        elif start is not None:
+            parts.append((start, cp - 1))
+            start = None
+    if start is not None:
+        parts.append((start, len(flags) - 1))
+    return "".join(_esc(a) if a == b else f"{_esc(a)}-{_esc(b)}" for a, b in parts)
+
+
+@lru_cache(maxsize=1)
+def _classes() -> tuple[str, str]:
+    limit = min(sys.maxunicode + 1, 0x30000)
+    cats = [unicodedata.category(chr(cp))[0] for cp in range(limit)]
+    letters = [c == "L" for c in cats]
+    for a, b in _EXCLUDED:
+        for cp in range(a, min(b, limit - 1) + 1):
+            letters[cp] = False
+    marks = [c == "M" for c in cats]
+    return _to_class(letters), _to_class(marks)
 
 
 @lru_cache(maxsize=32)
 def _pattern(split_hyphens: bool, join_hyphenated: bool, keep_numbers: bool) -> re.Pattern[str]:
+    letters, marks = _classes()
+    letter_run = f"[{letters}][{letters}{marks}]*"
     seps = []
     if join_hyphenated:
         seps.append("-\n")
     if not split_hyphens:
         seps.append("-")
     seps.append("['’]")
-    word = f"{_LETTERS}(?:(?:{'|'.join(seps)}){_LETTERS})*"
+    word = f"{letter_run}(?:(?:{'|'.join(seps)}){letter_run})*"
+    alternatives = [word, f"[{_HAN}]", f"[{_KANA}]+"]
     if keep_numbers:
-        return re.compile(f"{word}|{_NUMBER}")
-    return re.compile(word)
+        alternatives.append(_NUMBER)
+    return re.compile("|".join(alternatives))
 
 
 def word_pattern(cfg: TokenizerConfig) -> re.Pattern[str]:
+    """The built-in token pattern.
+
+    A word is a run of Unicode letters (combining marks included) with internal apostrophes and
+    hyphens. Han ideographs are single-character tokens and kana runs are tokens, since those
+    scripts do not separate words with spaces.
+    """
     return _pattern(cfg.split_hyphens, cfg.join_hyphenated, cfg.keep_numbers)
 
 
