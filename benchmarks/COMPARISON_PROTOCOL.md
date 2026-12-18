@@ -1,0 +1,130 @@
+# Comparison protocol
+
+Written and committed on 2026-12-18, before any of the tools below was run on benchmark data.
+Any change made after results were seen is listed at the end, with its reason.
+
+## Question
+
+How does pdfreq compare with current software that does the same job: read born-digital PDFs
+into reading-order text, with page furniture (running headers, footers, page numbers) handled,
+locally and on a CPU?
+
+## Machine
+
+One cloud VM: 2 CPU cores, 7 GB RAM, no GPU, Linux, Python 3.12/3.13. Tools that need a GPU,
+or that take tens of seconds per page on a CPU, are not run here (see "Published only").
+
+## Frozen pdfreq
+
+Every pdfreq number comes from commit `a9c583a`. The library is not changed while this
+comparison runs. olmOCR-bench was used while pdfreq was being developed (failures were looked
+at and fixed in commits `e06f079` and `97946b1`), so on olmOCR-bench pdfreq is also reported at
+`40e4b06`, the last commit before olmOCR-bench was first used.
+
+## Systems run here
+
+Selection: open source, maintained in 2025 or 2026, runs locally on a CPU, turns PDFs into text
+or Markdown with layout handling. Each tool runs in its own virtual environment, outside the
+pdfreq package. pdfreq never imports any of them and none is a dependency or optional extra.
+
+| System | Version | License | Kind |
+|---|---|---|---|
+| LiteParse | 2.26.0 | Apache-2.0 | rule-based, PDFium |
+| opendataloader-pdf | 2.7.0 | Apache-2.0 | rule-based, Java |
+| EdgeParse | 0.3.2 | Apache-2.0 | rule-based, Rust |
+| Kreuzberg | 4.10.4 | MIT | rule-based, Rust, PDFium |
+| pymupdf4llm on pymupdf (layout model built in) | 2.3 | AGPL-3.0 or commercial | small layout model on PDF features |
+| docling | 2.159.1 | MIT | layout and table models (PyTorch), RapidOCR |
+| pypdfium2, pdfminer.six, pypdf | as before | permissive | plain text, no layout handling |
+
+Settings. The primary row for every system, pdfreq included, is the system's default behaviour
+for PDF to Markdown (or to text where Markdown does not exist). Where a system documents a
+switch for page furniture, the other position of that switch is a second row in every table.
+
+| System | Primary call | Second row |
+|---|---|---|
+| pdfreq | body text in reading order, furniture role dropped (its default) | furniture kept |
+| LiteParse | `LiteParse(output_format="markdown")`: strips headers and footers, OCR on (Tesseract) | `keep_headers_footers=True` |
+| opendataloader-pdf | `convert(format="markdown", image_output="off")`: headers and footers excluded | `include_header_footer=True` |
+| EdgeParse | `convert(format="markdown")` | none documented |
+| Kreuzberg | `ExtractionConfig(output_format="markdown", use_cache=False)`: repeating text stripped | `ContentFilterConfig(include_headers=True, include_footers=True, strip_repeating_text=False)` |
+| pymupdf4llm | `to_markdown(doc)`, layout model active: headers and footers kept, OCR on | `header=False, footer=False` |
+| pymupdf4llm, layout off | `use_layout(False)`, `to_markdown(doc)` | none |
+| docling | `DocumentConverter().convert(path).document.export_to_markdown()`: furniture excluded | none |
+
+Harness check. LlamaIndex published olmOCR-bench scores (OCR off) for LiteParse 2.14.6,
+opendataloader-pdf 2.5.7 and pymupdf4llm 1.28. Those exact versions are installed and run with
+OCR off, and the official scorer is run on them. If my numbers are within about 2 points of the
+published ones, the harness reproduces outside results; if not, the gap is reported.
+
+## Published only
+
+Not run here: Marker, MinerU, unstructured hi_res, olmOCR and other vision-language models.
+* opendataloader-bench ships the raw outputs of 13 engines, including Marker, MinerU, docling,
+  unstructured and Nutrient. Those outputs are re-scored here with the benchmark's own evaluator.
+* For olmOCR-bench, the numbers in allenai's README are quoted as published (other machine,
+  other run). They are not mixed into tables of numbers measured here.
+* allenai's olmOCR-bench docling runner runs docling's SmolDocling VLM pipeline, not the standard
+  pipeline, so no published olmOCR-bench docling number is used for docling.
+
+## Benchmarks
+
+1. **opendataloader-bench** (200 one-page PDFs from DP-Bench, MIT; evaluator Apache-2.0). Never
+   used while developing pdfreq. Scored with the benchmark's evaluator, unmodified. Reported:
+   NID (reading order over the full text), NID-S (same with tables removed), MHS and MHS-S
+   (heading structure). TEDS and Overall are shown, but pdfreq makes no tables, so it scores 0
+   on every page that has one; Overall is not used to rank pdfreq. The ground truth keeps
+   running headers and page numbers, so furniture-dropping rows lose a little NID by design.
+   pdfreq Markdown is written by a fixed adapter: paragraphs in reading order separated by a
+   blank line, lines kept, line-end hyphens resolved as pdfreq does, heading paragraphs prefixed
+   with `#` repeated to their section depth (at most 6), everything else plain text.
+2. **olmOCR-bench**, categories `headers_footers`, `multi_column`, `long_tiny_text` (559 PDFs,
+   2,079 tests). Scored with allenai's own `olmocr.bench.benchmark` (repository commit
+   `f7cfe4c`), and also with pdfreq_bench's reimplementation, which must agree. Pass rates are
+   given for all pages and for the 509 pages that have a text layer. Not held out for pdfreq.
+3. **DocLayNet v1.2 test, held-out half** (101 source documents, 2,761 pages, stitched per
+   source document). Never inspected during development. Every system, pdfreq included, is
+   scored the same way from its text output:
+   * text is NFKC-normalised and casefolded; Markdown syntax (heading marks, emphasis, list
+     bullets, table pipes and rules, HTML tags, image and link syntax) is removed; hyphens between
+     letters are removed, with any line break after them, on both truth and output, so the
+     score does not depend on hyphenation policy; tokens are runs of letters and digits;
+   * body recall: share of words from Text, List-item, Section-header, Title, Caption and
+     Footnote boxes found in the output (multiset);
+   * precision: share of output words that match words of any box that is not a Page-header or
+     Page-footer (so including or leaving out table, picture and formula text is not punished);
+   * furniture leak: share of Page-header and Page-footer words found in the output beyond what
+     the other boxes explain;
+   * box integrity: share of Text and List-item boxes of at least 12 words whose text appears as
+     one passage in the output (rapidfuzz `partial_ratio` at least 90 on the normalised token
+     strings);
+   * column order: for each Text box and the nearest Text box directly below it in the same
+     column on the same page, whether the output puts the upper one first (positions from
+     `partial_ratio_alignment` of each box's first 12 words, both found at 90 or more); share of
+     pairs in order among pairs where both were found, with the count of found pairs.
+4. **Synthetic suite** (28 documents, 28 languages, seed 2026). Written together with pdfreq,
+   and pdfreq was tuned on it, so it is not neutral; reported for completeness. Each system's
+   text output is scored against the exact truth: body word F1, exact-count share of body word
+   types per page, reading order (share of matched body words that keep their order), and
+   furniture leak. Tokens are runs of letters and digits, casefolded, hyphens kept as breaks, so
+   unresolved line-end hyphenation counts as wrong words.
+5. **Speed**: seconds of conversion per page on the DocLayNet held-out documents, timed inside
+   each runner around the conversion call only (start-up and model loading reported apart),
+   wall time and process CPU time. pdfreq with one process. Systems that use more than one
+   thread are marked.
+
+## Statistics
+
+95 % bootstrap intervals with 2,000 resamples of documents (PDFs for olmOCR-bench, source
+documents for DocLayNet and the synthetic suite, pages for opendataloader-bench). Differences
+between pdfreq and another system use a paired bootstrap; a difference is called only when its
+interval excludes zero.
+
+## Failures
+
+A crash or a timeout (60 seconds per page, at least 300 seconds per document) gives empty output
+for that document. Failures are counted and reported per system.
+
+## Changes after results were seen
+
+None yet.
