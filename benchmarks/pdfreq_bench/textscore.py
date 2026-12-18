@@ -159,11 +159,21 @@ DOCLAYNET_RATIOS: dict[str, tuple[str, str]] = {
 
 
 def synthetic_counts(tokens: Sequence[tuple[str, str]], output: str) -> dict[str, float]:
-    """Counts for one synthetic document; ``tokens`` are (text, role) in true reading order."""
-    body = [w for text, role in tokens if role != "header_footer" for w in words(text)]
-    furniture = Counter(w for text, role in tokens if role == "header_footer" for w in words(text))
+    """Counts for one synthetic document; ``tokens`` are (text, role) in true reading order.
+
+    The synthetic truth records no numbers (page numbers, footnote marks, figure numbers), so
+    tokens made only of digits are left out on both sides.
+    """
+
+    def lexical(text: str) -> list[str]:
+        return [w for w in words(text) if not w.isdigit()]
+
+    body = [w for text, role in tokens if role != "header_footer" for w in lexical(text)]
+    furniture = Counter(
+        w for text, role in tokens if role == "header_footer" for w in lexical(text)
+    )
     truth = Counter(body)
-    pred_seq = words(plain(output))
+    pred_seq = lexical(plain(output))
     pred = Counter(pred_seq)
     keys = set(truth) | set(pred)
     matched, in_place = order_counts(rank_match(body, pred_seq))

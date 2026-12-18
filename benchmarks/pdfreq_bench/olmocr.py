@@ -81,7 +81,14 @@ class Check:
     max_repeats: int = 30
     check_chars: bool = True
 
-    def run(self, output: str) -> bool:
+    def run(self, output: str, official: bool = False) -> bool:
+        """Pass or fail on ``output``.
+
+        olmOCR's scorer uses rapidfuzz ``partial_ratio``, which slides the shorter string along
+        the longer one: an output shorter than the sentence sought, even a single space, counts
+        as containing it when it occurs inside the sentence. Unless ``official`` is set, such a
+        short output is compared whole with ``ratio`` instead.
+        """
         from fuzzysearch import find_near_matches
         from rapidfuzz import fuzz
 
@@ -99,7 +106,11 @@ class Check:
             elif self.last_n:
                 content = content[-self.last_n :]
             threshold = 1.0 - self.max_diffs / max(len(query), 1)
-            found = fuzz.partial_ratio(query, content) / 100.0 >= threshold
+            if official or len(content) >= len(query):
+                similarity = fuzz.partial_ratio(query, content)
+            else:
+                similarity = fuzz.ratio(query, content)
+            found = similarity / 100.0 >= threshold
             return found if self.kind == "present" else not found
         before = find_near_matches(normalize(self.before), content, max_l_dist=self.max_diffs)
         after = find_near_matches(normalize(self.after), content, max_l_dist=self.max_diffs)

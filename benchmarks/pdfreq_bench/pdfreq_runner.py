@@ -65,7 +65,7 @@ def markdown(corpus: Any, doc: int = 0, keep_furniture: bool = False) -> str:
             out.append("#" * depth + " " + " ".join(text.split()))
         else:
             out.append(text)
-    return "\n\n".join(out) + "\n"
+    return "\n\n".join(out) + "\n" if out else ""
 
 
 def _write(out_dir: str, item: dict[str, Any], text: str, record: dict[str, Any]) -> None:

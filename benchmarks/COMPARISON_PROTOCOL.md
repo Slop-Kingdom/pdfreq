@@ -127,7 +127,22 @@ for that document. Failures are counted and reported per system.
 
 ## Changes after results were seen
 
-None yet.
+1. Synthetic suite, after a first scoring pass: every system's exact-count share was held down
+   by numbers. The synthetic truth records no numbers (page numbers, footnote marks, figure
+   numbers), while every system prints them, so all-digit tokens are now left out on both sides
+   for every system. Found by looking at pdfreq's mismatches, all of which were digits; the
+   change applies to all systems alike.
+2. olmOCR-bench, after a first scoring pass: pdfreq passed 179 of 180 `long_tiny_text` tests on
+   scanned pages where it reads nothing. olmOCR's presence and absence tests use rapidfuzz
+   `partial_ratio`, which slides the shorter string along the longer one, so an output shorter
+   than the sentence sought (pdfreq's adapter wrote a single newline for an empty page) counts
+   as containing it whenever it occurs inside the sentence. The main olmOCR-bench numbers now
+   compare such a short output whole (`ratio`) for every system; the official logic is still
+   computed and is what the reproduction of published numbers uses. The adapter now writes
+   nothing at all for a page with no text.
+3. opendataloader-bench, after results: NID on the 158 pages whose ground truth has no table is
+   added as an exploratory column for every system, because pdfreq, which writes no tables,
+   lost most of its distance to the best systems on the 42 table pages.
 
 ## Changes made before any results, after the protocol was committed
 

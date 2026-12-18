@@ -406,7 +406,13 @@ def _failures(bench: str, label: str) -> dict[str, Any]:
     kinds: dict[str, int] = defaultdict(int)
     for r in errors:
         kinds[str(r["error"]).split(":")[0]] += 1
-    return {"documents": len(t), "failed": len(errors), "kinds": dict(kinds)}
+    expected = len(items(bench))
+    return {
+        "documents": len(t),
+        "missing": expected - len(t),
+        "failed": len(errors),
+        "kinds": dict(kinds),
+    }
 
 
 def _mean(rows: Sequence[dict[str, Any]], key: str) -> float | None:
@@ -495,14 +501,19 @@ def score_olmocr() -> dict[str, Any]:
             for t in by_pdf[pdf]:
                 r[f"{t.category}_tests"] = r.get(f"{t.category}_tests", 0) + 1
                 r[f"{t.category}_pass"] = r.get(f"{t.category}_pass", 0) + int(t.run(text))
+                r[f"{t.category}_official"] = r.get(f"{t.category}_official", 0) + int(
+                    t.run(text, official=True)
+                )
             per.append(r)
         rows[label] = per
 
-    def rate(cat: str, only_text: bool) -> Callable[[Sequence[dict[str, Any]]], float | None]:
+    def rate(
+        cat: str, only_text: bool, kind: str = "pass"
+    ) -> Callable[[Sequence[dict[str, Any]]], float | None]:
         def f(rs: Sequence[dict[str, Any]]) -> float | None:
             sel = [r for r in rs if r["text_layer"] or not only_text]
             n = sum(r.get(f"{cat}_tests", 0) for r in sel)
-            return 100.0 * sum(r.get(f"{cat}_pass", 0) for r in sel) / n if n else None
+            return 100.0 * sum(r.get(f"{cat}_{kind}", 0) for r in sel) / n if n else None
 
         return f
 
@@ -514,6 +525,8 @@ def score_olmocr() -> dict[str, Any]:
                 cat: {
                     "all_pages": _interval(rate(cat, False), per),
                     "text_layer_pages": _interval(rate(cat, True), per),
+                    "all_pages_official": _interval(rate(cat, False, "official"), per),
+                    "text_layer_pages_official": _interval(rate(cat, True, "official"), per),
                 }
                 for cat in OLMOCR_CATEGORIES
             },
@@ -524,7 +537,7 @@ def score_olmocr() -> dict[str, Any]:
             reproduction[label] = {
                 cat: {
                     "published": published[cat],
-                    "measured": table[label][cat]["all_pages"]["value"],
+                    "measured": table[label][cat]["all_pages_official"]["value"],
                 }
                 for cat in OLMOCR_CATEGORIES
             }
@@ -579,7 +592,10 @@ def score_odl(odl_bench: str) -> dict[str, Any]:
             parts = [v for v in (r["nid"], t.get(i), r["mhs"]) if v is not None]
             r["overall"] = sum(parts) / len(parts) if parts else None
             r["teds"] = t.get(i)
-    metrics = ("nid", "nid_s", "mhs", "mhs_s", "teds", "overall")
+    for per in rows.values():
+        for i, r in zip(ids, per):
+            r["nid_no_table"] = None if i in with_table else r["nid"]
+    metrics = ("nid", "nid_s", "mhs", "mhs_s", "teds", "overall", "nid_no_table")
     table = {}
     for label, per in rows.items():
         entry: dict[str, Any] = {
@@ -599,7 +615,10 @@ def score_odl(odl_bench: str) -> dict[str, Any]:
         else 0,
         "systems": table,
         "paired_vs_pdfreq": {
-            m: _paired(_mean_of(m), rows, PDFREQ) for m in ("nid", "nid_s", "mhs")
+            m: _paired(_mean_of(m), rows, PDFREQ) for m in ("nid", "nid_s", "mhs", "nid_no_table")
+        },
+        "exploratory": {
+            "nid_no_table": "Added after results were seen: NID on pages whose ground truth has no table."
         },
     }
 
@@ -712,6 +731,128 @@ def score(bench: str, odl_bench: str | None = None) -> dict[str, Any]:
     return result
 
 
+def _cell(entry: dict[str, Any] | None, scale: float = 1.0, digits: int = 3) -> str:
+    if not entry or entry.get("value") is None:
+        return "–"
+    v = entry["value"] * scale
+    lo, hi = entry.get("ci") or [None, None]
+    if lo is None or hi is None:
+        return f"{v:.{digits}f}"
+    return f"{v:.{digits}f} ({lo * scale:.{digits}f}–{hi * scale:.{digits}f})"
+
+
+def _table(head: Sequence[str], body: Sequence[Sequence[str]]) -> list[str]:
+    lines = ["| " + " | ".join(head) + " |", "| " + " | ".join("---" for _ in head) + " |"]
+    lines += ["| " + " | ".join(row) + " |" for row in body]
+    return lines
+
+
+def report(results_dir: str = os.path.join(WORK, "results")) -> str:
+    """Markdown tables of every scored benchmark, values with 95 % intervals."""
+    out: list[str] = []
+
+    def load(name: str) -> dict[str, Any] | None:
+        path = os.path.join(results_dir, f"{name}.json")
+        return _load(path) if os.path.exists(path) else None
+
+    odl = load("odl")
+    if odl:
+        out += [f"### {odl['benchmark']}", ""]
+        odl_keys = ("nid", "nid_s", "nid_no_table", "mhs", "overall")
+        rows = sorted(
+            odl["systems"].items(), key=lambda kv: -((kv[1].get("nid") or {}).get("value") or 0)
+        )
+        out += _table(
+            ["System", "NID", "NID-S", "NID, pages without tables", "MHS", "Overall"],
+            [[name] + [_cell(v.get(k)) for k in odl_keys] for name, v in rows],
+        )
+        out.append("")
+    olm = load("olmocr")
+    if olm:
+        out += [f"### {olm['benchmark']}", ""]
+        rows = sorted(
+            olm["systems"].items(),
+            key=lambda kv: (
+                -sum(kv[1][c]["text_layer_pages"]["value"] or 0 for c in OLMOCR_CATEGORIES)
+            ),
+        )
+        head = ["System"]
+        for c in OLMOCR_CATEGORIES:
+            head += [f"{c}, text layer", f"{c}, all pages"]
+        body = []
+        for name, v in rows:
+            row = [name]
+            for c in OLMOCR_CATEGORIES:
+                row += [_cell(v[c]["text_layer_pages"], 1.0, 1), _cell(v[c]["all_pages"], 1.0, 1)]
+            body.append(row)
+        out += _table(head, body)
+        if olm.get("reproduction"):
+            out += ["", "Reproduction of LlamaIndex's published numbers (all pages):", ""]
+            body = []
+            for name, cats in olm["reproduction"].items():
+                body.append(
+                    [name]
+                    + [
+                        f"{cats[c]['published']:.1f} / {cats[c]['measured']:.1f}"
+                        if cats[c]["measured"] is not None
+                        else f"{cats[c]['published']:.1f} / –"
+                        for c in OLMOCR_CATEGORIES
+                    ]
+                )
+            out += _table(
+                ["System", *(f"{c}: published / measured" for c in OLMOCR_CATEGORIES)], body
+            )
+        out.append("")
+    dln = load("doclaynet")
+    if dln:
+        out += [f"### {dln['benchmark']} ({dln['documents']} documents, {dln['pages']} pages)", ""]
+        dln_keys = ("body_recall", "precision", "furniture_leak", "box_integrity", "column_order")
+        speed_of = dln.get("speed", {})
+        rows = sorted(
+            dln["systems"].items(),
+            key=lambda kv: -((kv[1].get("box_integrity") or {}).get("value") or 0),
+        )
+        body = []
+        for name, v in rows:
+            sp = speed_of.get(name, {})
+            pps = sp.get("pages_per_second")
+            body.append(
+                [name]
+                + [_cell(v.get(k)) for k in dln_keys]
+                + [
+                    f"{pps:.1f}" if pps else "–",
+                    f"{sp['cpu_per_wall']:.2f}" if sp.get("cpu_per_wall") else "–",
+                ]
+            )
+        out += _table(
+            [
+                "System",
+                "Body recall",
+                "Precision",
+                "Furniture leak",
+                "Boxes whole",
+                "Column order",
+                "Pages/s",
+                "CPU/wall",
+            ],
+            body,
+        )
+        out.append("")
+    syn = load("synthetic")
+    if syn:
+        out += [f"### {syn['benchmark']}", ""]
+        syn_keys = ("f1", "count_exact", "reading_order", "furniture_leak")
+        rows = sorted(
+            syn["systems"].items(), key=lambda kv: -((kv[1].get("f1") or {}).get("value") or 0)
+        )
+        out += _table(
+            ["System", "Body word F1", "Exact counts", "Reading order", "Furniture leak"],
+            [[name] + [_cell(v.get(k)) for k in syn_keys] for name, v in rows],
+        )
+        out.append("")
+    return "\n".join(out)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m pdfreq_bench.compare", description=__doc__)
     sub = ap.add_subparsers(dest="command", required=True)
@@ -729,6 +870,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     s = sub.add_parser("score")
     s.add_argument("bench", choices=BENCHMARKS)
     s.add_argument("--odl-bench")
+    m = sub.add_parser("report")
+    m.add_argument("--results", default=os.path.join(WORK, "results"))
     args = ap.parse_args(argv)
     if args.command == "prepare":
         print(prepare(args.bench, args.odl_bench))
@@ -737,6 +880,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             t0 = time.time()
             run(args.bench, label, args.envs, args.pdfreq_src, args.batch)
             print(f"{label}: {time.time() - t0:.0f} s", flush=True)
+    elif args.command == "report":
+        print(report(args.results))
     else:
         result = score(args.bench, args.odl_bench)
         print(json.dumps(result.get("systems", {}), indent=1)[:4000])
