@@ -128,3 +128,30 @@ for that document. Failures are counted and reported per system.
 ## Changes after results were seen
 
 None yet.
+
+## Changes made before any results, after the protocol was committed
+
+1. Code from the downloaded benchmark repositories may not be run in this environment, so
+   neither allenai's scorer nor opendataloader-bench's evaluator is executed. Both are
+   reimplemented in `pdfreq_bench` from their source instead:
+   * opendataloader-bench: `pdfreq_bench.odlbench` re-scores the 14 engine outputs shipped with
+     the benchmark. For the 9 engines whose stored scores were computed by the current evaluator
+     (April 2026), all 200 × 4 NID, NID-S, MHS and MHS-S values match exactly. The other 5 differ
+     on 1 to 73 values: Marker, MinerU and pymupdf4llm were scored in November 2025 and January
+     2026, before evaluator changes, and two engines differ on one page each. Every shipped
+     output is therefore re-scored with the current logic, so all engines are judged alike.
+   * olmOCR-bench: `pdfreq_bench.olmocr` uses the same normalisation (all 8 rules and the
+     character table, checked mechanically against `tests.py`) and the same presence, absence
+     and order logic. The `headers_footers` file also holds 7 "baseline" page tests that the
+     official scorer counts in that category (760 tests, not 753); they are now included. The
+     reproduction of LlamaIndex's published numbers is the outside check.
+2. Synthetic count exactness is computed per document, not per page, because the other tools'
+   output is not split by page.
+3. The machine cannot download from GitHub release files or modelscope.cn. LiteParse's default
+   OCR fetches Tesseract data from GitHub and, without it, fails the whole page, so
+   `TESSDATA_PREFIX` points every tool at the machine's Tesseract 5.3.4 language data. docling's
+   default OCR engine (RapidOCR) fetches its models from modelscope.cn, so docling runs with its
+   documented Tesseract engine instead (`TesseractCliOcrOptions`, default languages); its layout
+   and table models are the defaults. The row is labelled "docling, Tesseract OCR". Kreuzberg's
+   default does not OCR at all (it does when OCR is configured), EdgeParse and opendataloader-pdf
+   do not OCR full pages: those are their defaults and are kept.

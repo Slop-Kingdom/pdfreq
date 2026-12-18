@@ -76,11 +76,17 @@ class Check:
     case_sensitive: bool = True
     first_n: int | None = None
     last_n: int | None = None
+    max_length: int | None = None
+    skip_alt: bool = False
+    max_repeats: int = 30
+    check_chars: bool = True
 
     def run(self, output: str) -> bool:
         from fuzzysearch import find_near_matches
         from rapidfuzz import fuzz
 
+        if self.kind == "baseline":
+            return _baseline(self, output)
         content = normalize(output)
         if self.kind in ("present", "absent"):
             query = normalize(self.text)
@@ -100,6 +106,43 @@ class Check:
         return any(b.start < a.start for b in before for a in after)
 
 
+_DISALLOWED_RE = re.compile(
+    "[\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff"
+    "\U0001f600-\U0001f64f\U0001f300-\U0001f5ff\U0001f680-\U0001f6ff\U0001f1e0-\U0001f1ff]"
+)
+_ALT_RE = re.compile(r"!\[.*?\]\(.*?\)")
+
+
+def _tail_repeats(text: str, max_size: int = 5) -> list[int]:
+    text = re.sub(r"\s+", " ", text)
+    out = [0] * max_size
+    for size in range(1, max_size + 1):
+        if len(text) < size:
+            continue
+        target = text[-size:]
+        count, pos = 0, len(text) - size
+        while pos >= 0 and text[pos : pos + size] == target:
+            count += 1
+            pos -= size
+        out[size - 1] = count
+    return out
+
+
+def _baseline(check: Check, output: str) -> bool:
+    """olmOCR's page sanity test: not blank, not ending in a long repeat, no stray scripts."""
+
+    def length(text: str) -> int:
+        return len("".join(c for c in text if c.isalnum()).strip())
+
+    if check.max_length is not None:
+        return length(_ALT_RE.sub("", output) if check.skip_alt else output) <= check.max_length
+    if length(output) == 0:
+        return False
+    if any(n > check.max_repeats for n in _tail_repeats(output)):
+        return False
+    return not (check.check_chars and _DISALLOWED_RE.search(output))
+
+
 def checks(directory: str = CACHE, categories: tuple[str, ...] = CATEGORIES) -> list[Check]:
     out = []
     for cat in categories:
@@ -111,7 +154,7 @@ def checks(directory: str = CACHE, categories: tuple[str, ...] = CATEGORIES) -> 
                 if not line.strip():
                     continue
                 r = json.loads(line)
-                if r["type"] not in ("present", "absent", "order"):
+                if r["type"] not in ("present", "absent", "order", "baseline"):
                     continue
                 out.append(
                     Check(
@@ -126,6 +169,10 @@ def checks(directory: str = CACHE, categories: tuple[str, ...] = CATEGORIES) -> 
                         case_sensitive=bool(r.get("case_sensitive", True)),
                         first_n=r.get("first_n"),
                         last_n=r.get("last_n"),
+                        max_length=r.get("max_length"),
+                        skip_alt=bool(r.get("max_length_skips_image_alt_tags", False)),
+                        max_repeats=int(r.get("max_repeats", 30)),
+                        check_chars=bool(r.get("check_disallowed_characters", True)),
                     )
                 )
     return out
