@@ -18,10 +18,12 @@ pdfreq **counts and represents; it does no statistics.** No TF-IDF, keyness, sig
 Zipf fits, topic models or embeddings: you get the raw data and analyse it with your own tools.
 The only derived views are relative frequencies and per-million rates.
 
+pdfreq was written by an AI model; see the [AI use declaration](#ai-use-declaration).
+
 **Contents:** [Features](#features) · [Benchmarks](#benchmarks) · [Install](#install) ·
 [Quickstart](#quickstart) · [Data model](#data-model) · [How extraction works](#how-extraction-works) ·
 [Performance](#performance) · [Bring your own analysis](#bring-your-own-analysis) ·
-[Limitations](#limitations)
+[Limitations](#limitations) · [AI use declaration](#ai-use-declaration)
 
 ## Features
 
@@ -416,6 +418,25 @@ nix flake check
 ```
 
 All test PDFs are generated with reportlab inside the tests (`tests/pdfs.py` and `benchmarks/pdfreq_bench/synthetic.py`); the repository contains no real-world documents. The benchmarks download theirs at run time (`pip install -e ".[bench]"`, then see [benchmarks/README.md](benchmarks/README.md)).
+
+## AI use declaration
+
+pdfreq is AI-written. Its code, tests, benchmark harness, documentation and release notes were
+written by Claude, an AI model made by Anthropic, working in Claude Code. The maintainer set the
+scope and the requirements, directed the work through prompts and decided what was published.
+
+- Every commit is authored by Claude.
+- No human has reviewed the code line by line. It is checked by the test suite (unit tests and
+  accuracy floors on synthetic PDFs), CI on Linux, macOS and Windows, ruff and mypy, and the
+  benchmarks above against human-labelled pages and other tools.
+- The benchmark comparison was designed, run and written up by the same AI. Its plan was committed
+  before the other tools ran and every later change is logged with its reason in
+  [COMPARISON_PROTOCOL.md](benchmarks/COMPARISON_PROTOCOL.md), so the process can be audited.
+- Bundled data keeps its own license and authors: the stopword lists come from stopwords-iso
+  (see `src/pdfreq/data/stopwords/NOTICE.txt`), and benchmark datasets are downloaded at run time
+  under their own licenses.
+- Treat pdfreq like any young library whose code no human has reviewed: check its output on your
+  own documents before you rely on it.
 
 ## For the robots reading this
 
