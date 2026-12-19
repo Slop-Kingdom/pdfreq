@@ -53,7 +53,7 @@ def _kreuzberg(variant: str) -> Converter:
 
 def _pymupdf4llm(variant: str) -> Converter:
     pymupdf = importlib.import_module("pymupdf")
-    layout = variant != "layout_off"
+    layout = not variant.startswith("layout_off")
     if layout and not getattr(pymupdf, "_layout_available", lambda: False)():
         with contextlib.suppress(Exception):
             importlib.import_module("pymupdf.layout").activate()

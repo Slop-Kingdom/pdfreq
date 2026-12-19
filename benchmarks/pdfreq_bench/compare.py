@@ -72,6 +72,20 @@ PUBLISHED_OLMOCR: dict[str, dict[str, float]] = {
         "long_tiny_text": 36.0,
     },
 }
+PUBLISHED_MODELS_OLMOCR: dict[str, dict[str, float]] = {
+    "Chandra OCR 0.1.0": {"headers_footers": 90.8, "multi_column": 81.2, "long_tiny_text": 92.3},
+    "Infinity-Parser 7B": {"headers_footers": 88.7, "multi_column": 84.2, "long_tiny_text": 86.4},
+    "olmOCR v0.4.0": {"headers_footers": 96.1, "multi_column": 83.7, "long_tiny_text": 81.9},
+    "PaddleOCR-VL": {"headers_footers": 97.0, "multi_column": 79.9, "long_tiny_text": 85.7},
+    "Marker 1.10.1": {"headers_footers": 86.6, "multi_column": 80.0, "long_tiny_text": 85.7},
+    "MinerU 2.5.4": {"headers_footers": 96.6, "multi_column": 78.2, "long_tiny_text": 83.5},
+    "DeepSeek-OCR": {"headers_footers": 96.1, "multi_column": 66.4, "long_tiny_text": 79.4},
+    "Mistral OCR API": {"headers_footers": 93.6, "multi_column": 71.3, "long_tiny_text": 77.1},
+}
+PUBLISHED_MODELS_SOURCE = (
+    "allenai/olmocr README, commit f7cfe4c (2026-03-25): all pages, official scorer, GPU runs by "
+    "their authors; not measured here"
+)
 BASELINES = ("pypdfium2 text", "pdfminer.six", "pypdf")
 PDFREQ = "pdfreq"
 KEPT = ", furniture kept"
@@ -546,6 +560,10 @@ def score_olmocr() -> dict[str, Any]:
         "pdfs": len(ids),
         "pdfs_with_text_layer": sum(1 for p in ids if flags.get(p)),
         "tests": {c: sum(1 for t in tests if t.category == c) for c in OLMOCR_CATEGORIES},
+        "tests_on_text_layer_pages": {
+            c: sum(1 for t in tests if t.category == c and flags.get(t.pdf[: -len(".pdf")]))
+            for c in OLMOCR_CATEGORIES
+        },
         "systems": table,
         "paired_vs_pdfreq": {
             cat: {
@@ -555,6 +573,7 @@ def score_olmocr() -> dict[str, Any]:
             for cat in OLMOCR_CATEGORIES
         },
         "reproduction": reproduction,
+        "published_models": {"source": PUBLISHED_MODELS_SOURCE, "systems": PUBLISHED_MODELS_OLMOCR},
     }
 
 

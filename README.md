@@ -4,16 +4,104 @@
 [![CI](https://github.com/Slop-Kingdom/pdfreq/actions/workflows/ci.yml/badge.svg)](https://github.com/Slop-Kingdom/pdfreq/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-pdfreq extracts raw linguistic and structural data from PDFs: counts, token streams, layout and structure. It hands that data over in structures that plug straight into numpy, scipy, PyTorch, pandas, polars and Arrow.
+**PDFs in, countable data out.** pdfreq reads PDFs into token streams, count matrices, layout and
+document structure, ready for numpy, scipy, PyTorch, pandas, polars and Arrow.
 
-pdfreq **counts and represents**. It does **no statistical analysis**: no TF-IDF or other weighting, no keyness or significance tests, no Zipf or Heaps fitting, no topic models, embeddings or similarity metrics. You get the raw data and analyse it with your own tools. The only derived views are trivial ones: relative frequencies and per-million normalization of rows.
+```python
+import pdfreq
 
-- PDF engine: [pypdfium2](https://github.com/pypdfium2-team/pypdfium2) (PDFium, Apache-2.0/BSD-3). Core dependencies are `pypdfium2` and `numpy`, nothing else.
-- Layout-aware: lines, paragraphs and multi-column reading order are rebuilt from glyph geometry; every token keeps its box, font size, weight, style and font.
-- Structure-aware: pages, sections (from the outline, from headings or from your own list), paragraphs, lines and sentences; roles for body text, headings, footnotes, captions and running headers/footers.
-- Multilingual: language detection for 58 languages, stopword lists for all of them, Unicode-aware tokens for every alphabetic script, Chinese and Japanese characters, right-to-left Arabic, Hebrew and Persian read in logical order.
-- Measured: [benchmarks](#benchmarks) against human-labelled pages, real-document unit tests and synthetic PDFs with exact ground truth.
-- Fast: struct-of-arrays numpy layouts, sparse CSR counts, a process pool for many files and an on-disk extraction cache.
+corpus = pdfreq.load("papers/", workers=4)
+corpus.counts(by="section", role="body", stopwords="auto").to_scipy()
+```
+
+pdfreq **counts and represents; it does no statistics.** No TF-IDF, keyness, significance tests,
+Zipf fits, topic models or embeddings: you get the raw data and analyse it with your own tools.
+The only derived views are relative frequencies and per-million rates.
+
+**Contents:** [Features](#features) · [Benchmarks](#benchmarks) · [Install](#install) ·
+[Quickstart](#quickstart) · [Data model](#data-model) · [How extraction works](#how-extraction-works) ·
+[Performance](#performance) · [Bring your own analysis](#bring-your-own-analysis) ·
+[Limitations](#limitations)
+
+## Features
+
+- **Two dependencies.** The core needs only [pypdfium2](https://github.com/pypdfium2-team/pypdfium2) (PDFium, Apache-2.0/BSD-3) and `numpy`; everything else is an optional extra.
+- **Layout-aware.** Lines, paragraphs and multi-column reading order are rebuilt from glyph geometry; every token keeps its box, font size, weight, style and font.
+- **Structure-aware.** Pages, sections (from the outline, from headings or from your own list), paragraphs, lines and sentences, with roles for body text, headings, footnotes, captions and running headers and footers.
+- **Multilingual.** Language detection and stopword lists for 58 languages, Unicode-aware tokens for every alphabetic script, Chinese and Japanese characters, and right-to-left Arabic, Hebrew and Persian read in logical order.
+- **Fast.** Struct-of-arrays numpy layouts, sparse CSR counts, a process pool for many files and an on-disk extraction cache.
+- **Measured.** Benchmarked against current tools, human-labelled pages, real-document unit tests and synthetic PDFs with exact ground truth.
+
+## Benchmarks
+
+pdfreq was run against current tools that turn PDFs into reading-order text on a CPU, on the
+same files and scored by the same code. The plan was committed before any other tool ran. Every
+tool used its default settings; higher is better except where marked; bold is the best in the row.
+
+### Rule-based tools
+
+| | pdfreq | LiteParse | opendataloader-pdf | pymupdf4llm ³ | Kreuzberg | PDFium text |
+| --- | --- | --- | --- | --- | --- | --- |
+| **opendataloader-bench**, reading order | 0.883 | **0.927** | 0.915 | 0.905 | 0.850 | 0.875 |
+| same, pages without tables | 0.924 | **0.931** | **0.931** | 0.911 | 0.874 | 0.896 |
+| same, heading structure | 0.698 | **0.840** | 0.760 | 0.777 | 0.479 | – |
+| **DocLayNet** held-out, text boxes kept whole | 0.937 | 0.870 | 0.835 | 0.873 | 0.916 | **0.947** |
+| same, header and footer words leaked (lower is better) | **0.239** | 0.530 | 0.291 | 0.798 | 0.440 | 0.869 |
+| **olmOCR-bench**, headers and footers absent, % | **70.6** ¹ | 50.8 | 34.1 | 34.4 | 58.8 | 36.8 |
+| same, columns in order, % | **76.5** ¹ | 66.5 | 66.9 | 66.8 | 62.7 | 70.4 |
+| same, small print present, % | **87.0** ¹ | 30.5 | 58.8 | 35.5 | 65.3 | 82.1 |
+| **Speed**, pages per second, one process | 43 | 8.5 | 40 ² | 2.0 | 43 | **267** |
+
+¹ pdfreq was tuned on olmOCR-bench; the version from before that scores 53.2, 72.9 and 75.6.
+² Uses about two cores. ³ Uses a small trained layout model that runs on the CPU; the others use rules only.
+With its header and footer switch on, pymupdf4llm passes 88.9 % of the olmOCR header tests.
+
+### Model-based tools
+
+These use trained layout or vision-language models, and most need a GPU to be practical. Only
+docling was run here; the other rows are scored outputs or published numbers, marked below.
+olmOCR-bench columns here count all pages, scans included, where pdfreq reads nothing unless
+`ocr=True` is set; bold is the best in the column.
+
+| | Model | opendataloader-bench reading order | same, no tables | same, headings | olmOCR headers absent | olmOCR columns | olmOCR small print |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **pdfreq** | none, rules | 0.883 | 0.924 | 0.698 | 71.7 | 72.7 | 51.6 |
+| docling 2.159.1 ᵃ | layout, tables, OCR | 0.906 | 0.908 | **0.829** | 91.4 | 76.0 | 68.3 |
+| docling 2.84.0 ᵇ | layout, tables, OCR | 0.898 | 0.901 | 0.824 | – | – | – |
+| opendataloader-pdf hybrid 2.2.1 ᵇ | rules plus docling's models | **0.934** | **0.937** | 0.821 | – | – | – |
+| unstructured hi_res 0.17.2 ᵇ | layout, OCR | 0.904 | 0.915 | 0.749 | – | – | – |
+| Marker 1.10.1 ᵇ ᶜ | layout, OCR | 0.890 | 0.896 | 0.819 | 86.6 | 80.0 | 85.7 |
+| MinerU 2.7.0 ᵇ / 2.5.4 ᶜ | layout and recognition models | 0.857 | 0.870 | 0.759 | 96.6 | 78.2 | 83.5 |
+| olmOCR v0.4.0 ᶜ | vision-language, 7B | – | – | – | 96.1 | 83.7 | 81.9 |
+| PaddleOCR-VL ᶜ | vision-language, 0.9B | – | – | – | **97.0** | 79.9 | 85.7 |
+| Chandra OCR 0.1.0 ᶜ | vision-language | – | – | – | 90.8 | 81.2 | **92.3** |
+| Infinity-Parser 7B ᶜ | vision-language, 7B | – | – | – | 88.7 | **84.2** | 86.4 |
+
+ᵃ Run here on the CPU, with Tesseract as its OCR engine. ᵇ Outputs shipped with
+opendataloader-bench (its maintainers' runs), re-scored here with the same code as every other
+row. ᶜ Published olmOCR-bench results from [allenai/olmocr](https://github.com/allenai/olmocr),
+GPU runs by their authors, not measured here.
+
+**What this says.** opendataloader-bench was never looked at while building pdfreq, so it is the
+cleanest test. On ordinary text pages pdfreq is level with the best fast rule-based tools
+(LiteParse, opendataloader-pdf) and ahead of EdgeParse, Kreuzberg, docling, Marker and MinerU;
+of the tools above, only the opendataloader hybrid, which runs docling's models, is clearly ahead
+of it there. It falls behind
+where they do more: it writes no tables, does not OCR by default, and its heading structure scores lower. On
+some form-like pages it sees columns that are not there, and the PDF's own drawing order does
+better. It is as fast as the other rule-based tools. The vision-language models pass far
+more olmOCR-bench tests, because they read scans and handle hard layouts. They need a GPU,
+though: on this CPU docling alone took 2.7 seconds a page, against pdfreq's 0.02.
+
+What pdfreq adds is what the others do not give at all: roles, sections, paragraphs, sentences
+and exact counts. On DocLayNet's held-out pages, 96.4 % of tokens get the role the human
+annotators gave their box, and running headers and footers are found with an F1 of 0.80;
+footnotes (F1 0.27) and headings (F1 0.63) are the weakest roles. On synthetic PDFs, which were
+written together with pdfreq, every body word count comes out exactly right.
+
+The [benchmark guide](benchmarks/README.md) has every table with 95 % intervals and paired tests,
+the [protocol](benchmarks/COMPARISON_PROTOCOL.md), what was checked for fairness, and how to run
+it all yourself.
 
 ## Install
 
@@ -31,6 +119,9 @@ nix build github:Slop-Kingdom/pdfreq
 nix develop github:Slop-Kingdom/pdfreq     # dev shell with all extras, pytest, ruff, mypy, reportlab
 ```
 
+<details>
+<summary>Nix overlay</summary>
+
 The flake also exports `overlays.default`, which adds `pdfreq` to every Python package set:
 
 ```nix
@@ -43,6 +134,8 @@ The flake also exports `overlays.default`, which adds `pdfreq` to every Python p
   };
 }
 ```
+
+</details>
 
 Supported systems: `x86_64-linux`, `aarch64-linux`, `x86_64-darwin`, `aarch64-darwin`. Since nixpkgs 26.11 dropped `x86_64-darwin`, that system is built from the `nixpkgs-26.05-darwin` branch.
 
@@ -130,7 +223,7 @@ Filtered results keep the full shape, so rows and columns still line up with unf
 - `doc_info(doc)`: metadata (title, author, subject, keywords, creator, producer, dates), page count and sizes, the outline tree, fonts used (name, size range, glyph count), images and annotations per page, hyperlinks (URL, page, box) and quality flags.
 - `quality()`: per page, whether there is no text layer, suspiciously few characters, a likely scan, and extraction warnings.
 
-## Extraction
+## How extraction works
 
 ### Layout
 
@@ -187,7 +280,10 @@ Sentences end at terminal punctuation (including `。`, `।`, `؟` and `።`) f
 
 Stopword lists for all 58 languages of [stopwords-iso](https://github.com/stopwords-iso/stopwords-iso) (MIT) are bundled with attribution in `pdfreq/data/stopwords/NOTICE.txt`. Stopwords are only ever a query-time mask: `stopwords="auto"` uses each document's detected language, `pdfreq.stopwords.languages()` lists the codes and `pdfreq.stopwords.get(code)` returns a set.
 
-Lemmas are filled in at extraction time. `lemmatizer="simplemma"` (extra `[lemma]`) uses [simplemma](https://github.com/adbar/simplemma) in each document's detected language, mapping language codes that simplemma spells differently; languages it does not cover keep their normalized forms and get a warning in the document's quality report. Any callable works; it is called once per distinct surface form per document, without sentence context. With `workers > 1` it must be a module-level function. spaCy:
+Lemmas are filled in at extraction time. `lemmatizer="simplemma"` (extra `[lemma]`) uses [simplemma](https://github.com/adbar/simplemma) in each document's detected language, mapping language codes that simplemma spells differently; languages it does not cover keep their normalized forms and get a warning in the document's quality report. Any callable works; it is called once per distinct surface form per document, without sentence context. With `workers > 1` it must be a module-level function. Examples for spaCy and Stanza:
+
+<details>
+<summary>spaCy lemmatizer</summary>
 
 ```python
 import spacy
@@ -208,7 +304,10 @@ def spacy_lemma(token: str, lang: str) -> str:
 corpus = pdfreq.load("papers/", lemmatizer=spacy_lemma)
 ```
 
-[Stanza](https://stanfordnlp.github.io/stanza/), one pipeline per detected language:
+</details>
+
+<details>
+<summary>Stanza lemmatizer, one pipeline per detected language</summary>
 
 ```python
 from functools import lru_cache
@@ -230,6 +329,8 @@ def stanza_lemma(token: str, lang: str) -> str:
 corpus = pdfreq.load("papers/", lemmatizer=stanza_lemma)
 ```
 
+</details>
+
 ### Scanned pages
 
 Pages without a text layer show up in `quality()` and `doc_info(...)["quality"]`. pdfreq never OCRs on its own. With the `[ocr]` extra and Tesseract installed, `ocr=True` runs `ocrmypdf --skip-text` as a subprocess on documents that have such pages and re-extracts; `ocr="force"` OCRs every page. `ocr_languages="deu+fra"` picks Tesseract's languages; without it pdfreq passes `lang` when you set one, otherwise Tesseract uses its default. Scans that already carry an invisible OCR layer need none of this.
@@ -244,22 +345,7 @@ Extractions are cached under the user cache directory (`$XDG_CACHE_HOME/pdfreq` 
 
 PDFium is not thread-safe, not even across documents, so all PDFium calls inside a process are sequential and multi-file work uses a process pool (`workers=`). Everything after character extraction is vectorized numpy.
 
-On a 2-core cloud VM, pdfreq extracts about 68 pages per second in one process and about 120 with two, the cache makes a repeated load of the same files about 35 times faster, and counts, n-grams and co-occurrence queries on the loaded corpus take milliseconds. For comparison on the same pages: pypdf about 65 pages per second, pdfminer.six about 20, and PDFium's own plain-text dump about 680 (it does no layout analysis at all). `python -m pdfreq_bench perf` measures this on your machine; `benchmarks/throughput.py --pages 300` times one long generated report.
-
-## Benchmarks
-
-The [benchmarks](benchmarks/README.md) compare pdfreq's output with data whose answer is known, and with three text extractors as baselines. The headline numbers:
-
-| Benchmark | What is checked | pdfreq | PDFium text | pypdf | pdfminer.six |
-| --- | --- | --- | --- | --- | --- |
-| Synthetic PDFs, 28 languages incl. Greek, Cyrillic, Hebrew | words in reading order | 0.999 | 0.741 | 0.731 | 0.769 |
-| | per-page word counts exactly right | 1.000 | 0.871 | 0.857 | 0.810 |
-| olmOCR-bench, pages with a text layer | sentences present | 0.870 | 0.821 | 0.756 | 0.676 |
-| | headers and footers absent | 0.698 | 0.358 | 0.390 | 0.372 |
-| | columns read in order | 0.769 | 0.704 | 0.520 | 0.510 |
-| DocLayNet, held-out half (human labels) | word recall | 0.916 | 0.915 | 0.913 | 0.906 |
-
-On the synthetic suite, where every word's truth is known, pdfreq also gets sections, sentences, paragraphs, roles, font sizes, bold and italic, hyphenation, ligatures and language right to within 0.1 %. On DocLayNet's held-out half, whose 2,761 pages were never looked at while tuning, 96.4 % of tokens get the role the human annotators gave their box, 98.2 % of human text boxes are read as one unbroken run, and running headers and footers are found with an F1 of 0.80. Footnotes (F1 0.27) and headings (F1 0.63) are the weakest roles there, and are the first thing to check on your own documents. pdfreq reads the page in the same block order as docling's layout model 98.3 % of the time.
+On a 2-core cloud VM, pdfreq extracts about 68 pages per second of generated documents in one process and about 120 with two (43 a second on DocLayNet's real documents, Markdown output included), the cache makes a repeated load of the same files about 35 times faster, and counts, n-grams and co-occurrence queries on the loaded corpus take milliseconds. For comparison on the same pages: pypdf about 65 pages per second, pdfminer.six about 20, and PDFium's own plain-text dump about 680 (it does no layout analysis at all). `python -m pdfreq_bench perf` measures this on your machine; `benchmarks/throughput.py --pages 300` times one long generated report.
 
 ## Extras
 
@@ -318,7 +404,7 @@ corpus.stats(by="document").to_polars()
 - Paragraphs and sentences do not continue across page breaks, and words hyphenated across a page break are not joined.
 - Vertical text (vertical Japanese or Chinese) is extracted but not reordered.
 - Text drawn as vector outlines or images has no text layer; use `ocr=True` for scans.
-- Role and section detection are heuristics; see the [benchmarks](#benchmarks) for how often they agree with human labels. Check `corpus.lines`, `corpus.sections` and `quality()` on your documents and adjust `LayoutConfig` where needed.
+- Role and section detection are heuristics; see the [benchmarks](#benchmarks) for how often they agree with human labels and how they compare with other tools. Check `corpus.lines`, `corpus.sections` and `quality()` on your documents and adjust `LayoutConfig` where needed.
 
 ## Development
 

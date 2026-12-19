@@ -143,6 +143,11 @@ for that document. Failures are counted and reported per system.
 3. opendataloader-bench, after results: NID on the 158 pages whose ground truth has no table is
    added as an exploratory column for every system, because pdfreq, which writes no tables,
    lost most of its distance to the best systems on the 42 table pages.
+4. A bug in the runner ran the "pymupdf4llm 1.28.2, layout off" reproduction with the layout
+   model on. It was fixed and that run repeated.
+5. docling was not run on DocLayNet: at about 2.5 s a page on this machine the 2,761 pages would
+   have taken two more hours, and the run was stopped to finish the report. docling's DocLayNet
+   cells are empty; its layout model was trained on DocLayNet's training pages in any case.
 
 ## Changes made before any results, after the protocol was committed
 
