@@ -5,12 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "pdfreq"
 dynamic = ["version"]
-description = "Raw linguistic and structural data from PDFs: counts, token streams, layout and structure for numpy, scipy, PyTorch, pandas, polars and Arrow."
+description = "PDFs in, countable data out: token streams, count matrices, layout, sections and roles from PDFs for numpy, scipy, PyTorch, pandas, polars and Arrow."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
 authors = [{ name = "Slop-Kingdom" }]
-keywords = ["pdf", "word frequency", "corpus", "tokenization", "text extraction", "nlp", "numpy"]
+keywords = ["pdf", "pdf extraction", "text extraction", "text mining", "word frequency", "corpus linguistics", "corpus", "tokenization", "layout analysis", "reading order", "multilingual", "nlp", "numpy", "pytorch", "pandas", "polars", "arrow"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
